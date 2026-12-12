@@ -1,0 +1,47 @@
+name: Verify and publish Mizube v1 archive
+on:
+  push:
+    branches: ['publish-mizube-v1']
+    paths: ['.github/workflows/mizube-v1.yml', 'release/parts.json', 'release/publish.py']
+permissions:
+  contents: read
+concurrency:
+  group: mizube-v1-release
+  cancel-in-progress: false
+jobs:
+  check:
+    if: github.repository == 'nisen0808-web/mizube-pond-desktop'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      ready: ${{ steps.files.outputs.ready }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: files
+        name: Check catalog and staging status
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          python3 restore-assets.py --list
+          gh api "repos/$GITHUB_REPOSITORY/releases" --jq '.[] | select(.tag_name == "v1.0.0") | {tag_name,draft,assets: [.assets[] | {name, size, state, digest}]}'
+          if [ -f release/parts.json ] && [ -f release/publish.py ]; then
+            echo "ready=yes" >> "$GITHUB_OUTPUT"
+          fi
+  publish:
+    needs: check
+    if: needs.check.outputs.ready == 'yes'
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Assemble, verify and publish the 18 assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 release/publish.py
