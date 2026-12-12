@@ -1,0 +1,51 @@
+name: Assemble Mizube downloads
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['release-index.json']
+permissions:
+  contents: write
+concurrency:
+  group: publish-mizube-v1
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.repository == 'nisen0808-web/mizube-pond-desktop' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Reassemble and check every file against the original manifest
+        run: python3 assemble.py
+      - name: Upload verified downloads
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag=v1.0.0
+          if ! gh release view "$tag" > /dev/null 2>&1; then
+            gh release create "$tag" --target "$GITHUB_SHA" --draft --title 'Mizube v1.0.0 · 水边的电车' --notes-file RELEASE.md
+          fi
+          read_release() {
+            gh api "repos/$GITHUB_REPOSITORY/releases" --jq '.[] | select(.tag_name == "v1.0.0")'
+          }
+          read_release > before.json
+          for file in downloads/*; do
+            asset=$(basename "$file")
+            digest="sha256:$(sha256sum "$file" | cut -d' ' -f1)"
+            remote=$(jq -r --arg n "$asset" '.assets[] | select(.name == $n) | .digest // "missing"' before.json)
+            if [ -z "$remote" ]; then
+              gh release upload "$tag" "$file"
+            elif [ "$remote" != "$digest" ]; then
+              echo "Conflicting existing release asset $asset"
+              exit 1
+            fi
+          done
+          read_release > uploaded.json
+          python3 assemble.py --verify-remote
+          if [ -f complete ]; then
+            gh release edit "$tag" --target "$GITHUB_SHA" --notes-file RELEASE.md --draft=false
+          fi
