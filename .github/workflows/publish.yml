@@ -14,6 +14,8 @@ jobs:
     if: github.repository == 'nisen0808-web/mizube-pond-desktop' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 40
+    outputs:
+      complete: ${{ steps.assets.outputs.complete }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -21,6 +23,7 @@ jobs:
       - name: Reassemble and check every file against the original manifest
         run: python3 assemble.py
       - name: Upload verified downloads
+        id: assets
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -47,5 +50,52 @@ jobs:
           read_release > uploaded.json
           python3 assemble.py --verify-remote
           if [ -f complete ]; then
-            gh release edit "$tag" --target "$GITHUB_SHA" --notes-file RELEASE.md --draft=false
+            if jq -e '.draft' uploaded.json >/dev/null; then
+              gh release edit "$tag" --target "$GITHUB_SHA" --notes-file RELEASE.md --draft=false
+            fi
+            echo "complete=true" >> "$GITHUB_OUTPUT"
           fi
+  offline-test:
+    if: github.repository == 'nisen0808-web/mizube-pond-desktop' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Test the public all-in-one ZIP
+        run: |
+          set -euo pipefail
+          commit=$(jq -r '.commit' release-index.json)
+          curl --fail --location --retry 2 --max-time 900 --output bundle.zip "https://github.com/$GITHUB_REPOSITORY/archive/$commit.zip"
+          unzip -q bundle.zip -d offline
+          root=offline/mizube-pond-desktop-$commit
+          cmp manifest.json "$root/manifest.json"
+          cmp restore-assets.py "$root/restore-assets.py"
+          cmp tools/unpack.py "$root/unpack.py"
+          python3 "$root/unpack.py"
+  download-test:
+    if: needs.publish.outputs.complete == 'true'
+    needs: publish
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Restore from public release URLs without authentication
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3; do
+            if python3 restore-assets.py --dest restored --cache-dir cache; then
+              break
+            fi
+            if [ "$attempt" = 3 ]; then exit 1; fi
+            sleep 10
+          done
+          (cd cache && sha256sum -c ../SHA256SUMS)
+          python3 restore-assets.py --dest restored --packs-dir cache
