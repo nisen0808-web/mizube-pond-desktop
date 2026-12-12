@@ -1,0 +1,14 @@
+<!doctype html><meta charset=utf-8><style>*{margin:0}body{background:#112b29}canvas{display:block}#scene{background:url('../../pond/src/assets/pond.webp') center/100% 100%}</style>
+<canvas id=scene width=1920 height=540></canvas><canvas id=portraits width=1920 height=200></canvas>
+<script src="../../pond/src/assets/fauna-art.js"></script><script src="../../pond/src/fauna.js"></script>
+<script src="../../pond/src/habitat.js"></script><script src="../../pond/src/life.js"></script>
+<script>
+const world=PondLife.create({seed:4549,habitat:PondHabitat});
+const view={x:0,y:0,w:1920,h:540},ctx=scene.getContext('2d');
+function render(t){ctx.clearRect(0,0,1920,540);PondFauna.draw(ctx,world,view,t)}
+window.testReady=PondFauna.ready().then(()=>{
+  render(1);let c=portraits.getContext('2d');['fish','shrimp','turtle','rabbit','squirrel','grasshopper','algae','paramecium','rotifer'].forEach((sp,i)=>PondFauna.drawPortrait(c,sp,100+i*214,104,90,1,0,12));
+  let individual=world.animals[0],a=PondFauna.hit(world,view,individual.x*1920,individual.y*540);
+  const start=performance.now();for(let i=0;i<90;i++)render(1+i/30);let elapsed=performance.now()-start;render(1);return {animals:world.animals.length,hit:a?.id===individual.id,renderCpuMs:elapsed/90};
+});
+</script>

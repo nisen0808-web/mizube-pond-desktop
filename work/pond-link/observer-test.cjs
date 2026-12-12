@@ -1,0 +1,33 @@
+const assert=require('node:assert/strict');
+require('../../pond/src/observer.js');
+const keys=['fish','shrimp','turtle','rabbit','squirrel','grasshopper','algae','paramecium','rotifer'];
+const table=(base)=>Object.fromEntries(keys.map((k,i)=>[k,base+i]));
+const world={animals:[{id:2,mateId:3,species:'rabbit'},{id:3,mateId:2,species:'rabbit'}],
+  nests:[{species:'fish'}],getStats(){return {season:'autumn',weather:'wind',day:18,totalAnimals:75,totalMicrobes:51,
+  population:table(10),juveniles:table(2),births:table(50)};}};
+const q=s=>PondObserver.interpret(s,world), a=s=>q(s)?.action;
+assert.equal(a('下一场雷雨').state.weather,'storm');
+assert.equal(a('来一场暴风雨').state.weather,'storm');
+assert.equal(a('下雨').state.weather,'rain');
+assert.equal(a('让天气变成晴天').state.weather,'clear');
+assert.equal(a('切换到秋天').state.season,'autumn');
+assert.equal(a('恢复自然四季').state.season,'auto');
+assert.equal(a('自动天气').state.weather,'auto');
+assert.deepEqual(a('进入冬天，同时下一场雷雨').state,{season:'winter',weather:'storm'});
+assert.equal(a('时间快进到60倍').state.speed,60);
+assert.equal(a('暂停生态').state.paused,true);
+assert.equal(a('取消暂停').state.paused,false);
+assert.equal(a('请给鱼喂一点饲料').event,'feed');
+assert.equal(a('投喂').x,.52);
+assert.match(q('现在有多少条鱼？').reply,/10 条鱼/);
+assert.match(q('虾和龟各有多少？').reply,/11 只虾、12 只龟/);
+assert.match(q('小兔有多少只？').reply,/5 只兔/);
+assert.match(q('哪些动物有了宝宝？').reply,/累计新增50 条鱼/);
+assert.match(q('微生物分别有多少？').reply,/16 个藻类、17 个草履虫、18 个轮虫/);
+assert.match(q('鱼和微生物各有多少？').reply,/10 条鱼、16 个藻类/);
+assert.match(q('现在有多少只动物？').reply,/共有 75 只动物/);
+assert.match(q('现在谁正在求偶？').reply,/兔 1 对/);
+assert.match(q('目前有哪些动物在孵化？').reply,/鱼 1 组/);
+assert.match(q('现在是什么季节？').reply,/第 18 天，秋季/);
+for(const msg of ['我想聊聊天','解释水循环','如果下雨会怎样？','不要投喂','明天会有多少鱼？','这些鱼会交配吗','切到冬天并放一首歌','你能否预测鱼的数量','鱼为什么聚在一起']) assert.equal(q(msg),null,msg);
+console.log('32 live pond command and observation checks passed');

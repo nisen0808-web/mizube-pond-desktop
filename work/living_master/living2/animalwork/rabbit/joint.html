@@ -1,0 +1,18 @@
+<!doctype html><meta charset="utf-8"><style>*{margin:0}canvas{display:block}</style>
+<canvas width="930" height="710"></canvas><script src="../../new/mammals.js"></script>
+<script>
+const read = src=>new Promise((ok,fail)=>{const i=new Image();i.onload=()=>ok(i);i.onerror=()=>fail(Error(src));i.src=src;});
+let areas;
+async function ready(){
+ areas=await Promise.all(['joint-tree.png','route-qa.png'].map(read));
+ await Mammals.load(name=>read('../../new/'+name));
+}
+function drawAt(t){
+ const c=document.querySelector('canvas').getContext('2d');c.clearRect(0,0,930,710);
+ for(const [i,d,ox,oy,h] of [[0,0,2660,82,280],[1,280,2600,3120,430]]){
+  c.save();c.beginPath();c.rect(0,d,930,h);c.clip();c.drawImage(areas[i],0,d);
+  c.translate(0,d);c.scale(.5,.5);c.translate(-ox,-oy);Mammals.draw(c,t,32);c.restore();
+ }
+ return PondGrazingHare.state(t);
+}
+</script>

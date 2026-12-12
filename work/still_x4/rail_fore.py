@@ -1,0 +1,1 @@
+exec(open('work/still_x4/rail_maps.py').read().split("tile('rail-map-a'")[0]);tile('rail-fore1',10750,1610,720,140,1.55);tile('rail-fore2',11240,1610,720,150,1.55);tile('rail-fore3',11820,1610,500,140,1.6)

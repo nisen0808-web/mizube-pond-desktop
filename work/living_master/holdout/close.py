@@ -1,0 +1,1 @@
+exec(open('work/living_master/holdout/locate.py').read().split('for i,(u,v) in enumerate')[0]);draw('sig',(11130,1100,11520,1660),1);draw('gate',(10920,1450,11480,1710),1);draw('gb',(11440,1500,12385,1750),1);draw('foli',(9570,1510,11140,1710),.85);draw('grass',(2300,1570,5900,1710),.37)

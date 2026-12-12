@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>潮汐观测站 · 互动桌面</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="station.css">
+  <script src="scene.js" defer></script>
+  <script src="intents.js" defer></script>
+  <script src="station.js" defer></script>
+</head>
+<body>
+  <main id="world" aria-label="环形行星与潮汐海">
+    <canvas id="sky" aria-label="点击海面激起涟漪，点击天空划过流星"></canvas>
+  </main>
+  <button id="open-dock" class="dock-launch" type="button" aria-controls="dock" aria-expanded="false" title="打开控制台（/）">
+    <svg class="orbit" aria-hidden="true" viewBox="0 0 36 36"><circle cx="18" cy="18" r="8"/><ellipse cx="18" cy="18" rx="17" ry="4.6" transform="rotate(-23 18 18)"/></svg>
+    <span>潮汐观测站</span><span class="launch-sep"></span><span class="launch-text">控制台</span>
+  </button>
+  <aside id="dock" aria-label="观测站控制台" hidden>
+    <header class="dock-head">
+      <div class="identity"><svg class="orbit" viewBox="0 0 36 36" aria-hidden="true"><circle cx="18" cy="18" r="8"/><ellipse cx="18" cy="18" rx="17" ry="4.6" transform="rotate(-23 18 18)"/></svg><span>TIDAL OBSERVATORY</span></div>
+      <button id="close-dock" class="icon-button" type="button" aria-label="收起控制台" title="收起"><svg viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></button>
+      <h1>潮汐观测站</h1>
+      <div class="system-line"><span id="status-dot"></span><span id="station-status" role="status">正在连接观测站…</span></div>
+    </header>
+    <nav class="tabs" role="tablist" aria-label="控制台视图">
+      <button type="button" id="tab-chat" role="tab" aria-selected="true" aria-controls="chat-pane">对话</button>
+      <button type="button" id="tab-scene" role="tab" aria-selected="false" aria-controls="scene-pane">场景</button>
+    </nav>
+    <section id="chat-pane" role="tabpanel" aria-labelledby="tab-chat">
+      <div id="reply-list" role="log" aria-live="polite" aria-relevant="additions">
+        <div class="welcome"><p>点击海面，看涟漪扩散。<br>也可以告诉我，你想看怎样的海。</p></div>
+      </div>
+      <div class="suggestions" aria-label="试试这些指令"><button type="button" data-say="让海浪再大一点">海浪大一点</button><button type="button" data-say="划过一颗流星">来颗流星</button></div>
+      <form id="message-form"><label class="sr-only" for="prompt">向观测站发送消息</label><textarea id="prompt" rows="1" maxlength="1600" placeholder="给观测站发消息…" autocomplete="off"></textarea><button id="send" type="submit" aria-label="发送" title="发送"><svg viewBox="0 0 24 24"><path d="M12 19V5m-6 6 6-6 6 6"/></svg></button></form>
+      <div class="model-area"><button id="model-toggle" type="button" aria-expanded="false" aria-controls="model-box"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9m4 0h3M4 17h3m4 0h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg><span>对话模型</span><span id="model-caption">本地设置</span></button>
+      <div id="model-box" hidden><label for="model-select">本机 Ollama 模型</label><div class="model-row"><select id="model-select"><option value="">未连接</option></select><button type="button" id="refresh-model">刷新</button></div><p id="model-help"></p></div></div>
+    </section>
+    <section id="scene-pane" role="tabpanel" aria-labelledby="tab-scene" hidden>
+      <div class="presets"><button type="button" data-preset="blue"><i class="swatch blue"></i>静海</button><button type="button" data-preset="amber"><i class="swatch amber"></i>余晖</button><button type="button" data-preset="storm"><i class="swatch storm"></i>风起</button></div>
+      <div id="sliders"></div>
+      <button class="reset" id="reset-scene" type="button">恢复初始海景</button>
+    </section>
+  </aside>
+  <div id="toast" aria-live="polite" hidden></div>
+</body>
+</html>

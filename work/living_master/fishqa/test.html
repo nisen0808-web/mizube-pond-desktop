@@ -1,0 +1,11 @@
+<!doctype html><base href="../pkg/"><canvas id="c"></canvas><script src="fish.js"></script><script>
+const read=url=>new Promise((ok,no)=>{const i=new Image();i.onload=()=>ok(i);i.onerror=no;i.src=url});
+window.run=async function(){
+let bg=await read('../fishqa/test-water.jpg');await PondFish.load(read);let c=document.querySelector('#c');c.width=bg.width;c.height=bg.height;
+const cx=c.getContext('2d',{willReadFrequently:true});
+function draw(t){cx.setTransform(1,0,0,1,0,0);cx.drawImage(bg,0,0);cx.translate(-7730,-3160);PondFish.draw(cx,t,32);return cx.getImageData(0,0,c.width,c.height).data;}
+function diff(a,b){let n=0,peak=0;for(let i=0;i<a.length;i+=4){let k=Math.max(Math.abs(a[i]-b[i]),Math.abs(a[i+1]-b[i+1]),Math.abs(a[i+2]-b[i+2]));if(k>3)n++;peak=Math.max(peak,k);}return {n,peak};}
+let zero=draw(0);let metrics={}; for(let t of [3,7,11,17,24,32])metrics[t]=diff(zero,draw(t));
+let frames=[];for(let t of [0,3,8,14,19,26]){draw(t);const s=document.createElement('canvas');s.width=765;s.height=345;const sx=s.getContext('2d');sx.drawImage(c,0,0,s.width,s.height);frames.push(s.toDataURL('image/jpeg',.94).split(',')[1]);}return {metrics,frames};
+};
+</script>

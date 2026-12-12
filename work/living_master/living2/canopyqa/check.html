@@ -1,0 +1,7 @@
+<!doctype html><meta charset="utf-8"><link rel="icon" href="data:,"><base href="../new/"><canvas></canvas>
+<script src="canopy.js"></script><script>
+const img=f=>new Promise((ok,no)=>{const i=new Image();i.onload=()=>ok(i);i.onerror=()=>no(Error(f));i.src=f;});
+let ref,near;
+window.qaReady=Promise.all([img('../canopyqa/reference-3840.jpg'),img('../canopyqa/native-close.png'),Canopy.load(img)]).then(result=>{[ref,near]=result;return true;});
+function shot(t,close){const cv=document.querySelector('canvas');cv.width=close?1000:3840;cv.height=close?680:1080;const c=cv.getContext('2d');c.drawImage(close?near:ref,0,0);if(close)c.translate(-540,-2380);else c.scale(.25,.25);Canopy.draw(c,t,32);return cv.toDataURL('image/jpeg',.95);}
+</script>

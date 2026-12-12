@@ -1,0 +1,10 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>水边日和 · 本机 AI</title>
+<style>html{background:#eff2df;color:#2b4238;font:17px/1.65 "Microsoft YaHei",sans-serif}body{max-width:530px;margin:12vh auto;padding:24px}h1{font:600 34px/1.2 SimSun,serif}label{display:block;margin:15px 0 4px}input,select,button{box-sizing:border-box;border:1px solid #97a892;border-radius:9px;padding:.5em .7em;background:#fffcf2;color:inherit;font:inherit}input,select{width:100%}button{margin:16px 0;background:#315e49;color:white}output{display:block;white-space:pre-line}</style>
+<main><h1>水边日和 · 本机 AI</h1><p>先在水塘中启用 AI 连接，再从这里投喂，或切换季节和天气。</p><form>
+<label for="model">本地模型</label><select id="model"><option value="">自动选择</option></select><label for="msg">告诉水塘</label><input id="msg" placeholder="让水塘入秋" maxlength="1000" required><button id="go">发送</button></form><output aria-live="polite" id="reply"></output></main>
+<script>
+'use strict';const key=location.hash.slice(1);history.replaceState(null,'',location.pathname);const m=document.querySelector('#model'),x=document.querySelector('#msg'),go=document.querySelector('#go'),r=document.querySelector('#reply');
+async function api(path,data){const resp=await fetch(path,{method:data?'POST':'GET',headers:{'X-Pond-Key':key,'Content-Type':'application/json'},cache:'no-store',body:data?JSON.stringify(data):undefined});const body=await resp.json();if(!resp.ok)throw Error(body.error||'本机连接中断。');return body;}
+api('/api/models').then(data=>{for(const n of data.models){const op=document.createElement('option');op.value=n;op.textContent=n;m.appendChild(op);}if(!data.models.length)r.textContent='请先在本机 Ollama 准备本地对话模型。';}).catch(e=>{r.textContent=e.message;});
+document.querySelector('form').onsubmit=async e=>{e.preventDefault();if(go.disabled)return;go.disabled=true;r.textContent='本机模型正在思考…';try{const b=await api('/api/ask',{message:x.value,model:m.value,broadcast:true});r.textContent=b.reply+(b.action==='none'?'':'\n指令已发送至已连接的水塘。');}catch(e){r.textContent=e.message;}finally{go.disabled=false;}};
+</script></html>

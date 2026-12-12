@@ -1,0 +1,17 @@
+<!doctype html><meta charset="utf-8"><style>body{margin:0}canvas{display:block}</style>
+<script src="./assets.js"></script><script src="../new/pond.js"></script><canvas id="view"></canvas>
+<script>
+ const query=new URLSearchParams(location.search);
+ if(query.has("2d")){const orig=HTMLCanvasElement.prototype.getContext;
+ HTMLCanvasElement.prototype.getContext=function(k,...a){return k==="webgl"?null:orig.call(this,k,...a);};}
+ const decode=(key)=>new Promise((res,rej)=>{let im=new Image;im.onload=()=>res(im);im.onerror=rej;im.src=PondFixture[key];});
+ const c=document.querySelector("canvas"),ctx=c.getContext("2d",{alpha:false});
+ (async()=>{
+ const src=await decode("scene");await PondFlow.load(decode);
+ window.render=(w,t)=>{if(c.width!==w){c.width=w;c.height=w*9/32;}
+ ctx.drawImage(src,0,0,c.width,c.height);PondFlow.draw(ctx,t,32,c);};
+ window.jpeg=(box=null)=>{if(!box)return c.toDataURL("image/jpeg",.96).split(",")[1];
+ let b=document.createElement("canvas");b.width=box[2];b.height=box[3];b.getContext("2d").drawImage(c,...box,0,0,b.width,b.height);
+ return b.toDataURL("image/png").split(",")[1];};
+ window.ready=true;})().catch(e=>window.failed=String(e));
+</script>

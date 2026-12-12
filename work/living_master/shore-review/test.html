@@ -1,0 +1,15 @@
+<!doctype html><meta charset="utf-8"><style>*{margin:0}canvas{display:block}</style>
+<canvas width="260" height="350"></canvas><script src="../pkg/shorelife.js"></script>
+<script>
+const loadImage = src => new Promise((ok, fail) => {
+  const im=new Image(); im.onload=()=>ok(im);im.onerror=fail;im.src=src;
+});
+let idle;const ctx=document.querySelector('canvas').getContext('2d');
+async function ready() {
+  idle=await loadImage('ear-source.png');
+  await PondShoreLife.load(path=>loadImage('../pkg/'+path));
+}
+function drawAt(t) {
+  ctx.drawImage(idle,0,0);ctx.save();ctx.translate(-3210,-3270);PondShoreLife.draw(ctx,t,32);ctx.restore();
+}
+</script>
