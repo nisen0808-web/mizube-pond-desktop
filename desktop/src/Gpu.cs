@@ -25,13 +25,9 @@ public sealed unsafe partial class Renderer : IDisposable {
     struct Mapped {public IP data;public uint row,depth;}
     [DllImport("d3d11.dll",CallingConvention=CallingConvention.StdCall)]
     static extern int D3D11CreateDeviceAndSwapChain(IP adapter,int driver,IP software,int flags,int* levels,int count,int sdk,Swap* desc,IP* swap,IP* device,int* selected,IP* immediate);
-    [DllImport("d3dcompiler_47.dll",CallingConvention=CallingConvention.StdCall,CharSet=CharSet.Ansi)]
-    static extern int D3DCompile(byte[] source,IP size,string file,IP defines,IP include,string entry,string profile,int f1,int f2,out IP code,out IP error);
-
     static T Method<T>(IP obj,int slot) where T:class {
         return Marshal.GetDelegateForFunctionPointer(Marshal.ReadIntPtr(Marshal.ReadIntPtr(obj),slot*IP.Size),typeof(T)) as T;
     }
-    delegate IP Pointer(IP self);
     delegate int Create(IP dev,void* desc,Sub* init,out IP result);
     delegate int NewView(IP dev,IP src,IP desc,out IP view);
     delegate int MakeShader(IP dev,IP data,IP len,IP classes,out IP shader);
@@ -60,12 +56,23 @@ public sealed unsafe partial class Renderer : IDisposable {
     internal int SyncInterval=1;
     [DllImport("dwmapi.dll",ExactSpelling=true)]
     static extern int DwmFlush();
+    const int StatusOccluded=0x087A0001, PresentTest=1;
+    internal bool Occluded {get; private set;}
+    internal bool ProbeVisibility(){
+        if(!Occluded || swap==Nil)return true;
+        // A TEST present can only end an idle interval. It never starts one.
+        int rc=submit(swap,0,PresentTest);
+        Check(rc,"Present(TEST)");
+        Occluded=rc==StatusOccluded;
+        return !Occluded;
+    }
     int present(IP chain,int vsync,int flags) {
         // The desktop is a composited child window. Blocking on the legacy
         // blit chain's vblank may pace it at 30Hz even on a 120Hz display.
         // Give the frame to DWM immediately, then wait on the compositor's
         // clock. The host already has an absolute timer for the requested cap.
         int rc=submit(chain,0,flags);
+        Occluded=rc==StatusOccluded;
         if(vsync!=0 && rc==0) {
             for(int i=0;i<SyncInterval;i++) if(DwmFlush()!=0)break;
         }
@@ -78,13 +85,14 @@ public sealed unsafe partial class Renderer : IDisposable {
         if(hr<0)throw new InvalidOperationException(operation+" (0x"+hr.ToString("X8")+")",Marshal.GetExceptionForHR(hr));
     }
     static void Drop(ref IP handle) { if(handle!=Nil){ Marshal.Release(handle); handle=Nil; } }
-    public Renderer(IP hwnd,int w,int h) {
+    public Renderer(IP hwnd,int w,int h) : this(hwnd,w,h,false) {}
+    internal Renderer(IP hwnd,int w,int h,bool hardwareOnly) {
         try {
             Swap desc=new Swap{w=w,h=h,den=1,fmt=87,samples=1,usage=32,buffers=2,window=hwnd,windowed=1,effect=0};
             IP d=Nil,c=Nil,s=Nil;
             int* levels=stackalloc int[3]; levels[0]=0xb000;levels[1]=0xa100;levels[2]=0xa000;
             int result=-1,selected=0;
-            for(int i=ForceSoftware?1:0;i<2;++i){
+            for(int i=ForceSoftware?1:0;i<(hardwareOnly?1:2);++i){
                 Software=i==1;
                 result=D3D11CreateDeviceAndSwapChain(Nil,Software?5:1,Nil,0x20,levels,3,7,hwnd==Nil?null:&desc,hwnd==Nil?null:&s,&d,&selected,&c);
                 if(result>=0)break;
@@ -93,7 +101,7 @@ public sealed unsafe partial class Renderer : IDisposable {
             device=d; context=c; swap=s;
             bind=Method<Bind>(c,8); update=Method<Update>(c,48); issue=Method<Issue>(c,13);
             if(s!=Nil)submit=Method<Present>(s,8);
-            vs=Shader("Vertex","vs_4_0",12); ps=Shader("Pixel","ps_4_0",15);
+            LoadShaders();
             int* cb=stackalloc int[6]; for(int i=0;i<6;i++)cb[i]=0;
             cb[0]=144;cb[2]=4;
             Check(Method<Create>(d,3)(d,cb,null,out constant),"Frame parameters");
@@ -107,16 +115,10 @@ public sealed unsafe partial class Renderer : IDisposable {
             Check(Method<State>(d,20)(d,bd,out blend),"Premultiplied alpha");
             int* rd=stackalloc int[10];for(int i=0;i<10;i++)rd[i]=0;rd[0]=3;rd[1]=1;rd[6]=1;
             Check(Method<State>(d,22)(d,rd,out raster),"Rasterizer");
-            var assembly=Assembly.GetExecutingAssembly();
-            foreach(string file in assembly.GetManifestResourceNames()) {
-                if(!file.EndsWith(".png",StringComparison.Ordinal))continue;
-                using(Stream stream=assembly.GetManifestResourceStream(file))
-                using(Bitmap image=new Bitmap(stream,false)){
-                    textures.Add(file.Substring(0,file.Length-4),ImageTexture(image));
-                }
-            }
+            LoadTextures();
+            MakeSky();
             Method<BindProgram>(c,11)(c,vs,Nil,0);
-            Method<BindProgram>(c,9)(c,ps,Nil,0);
+            SelectPixel(ps);
             IP p=constant;
             Method<Bind>(c,7)(c,0,1,&p);Method<Bind>(c,16)(c,0,1,&p);
             p=sampler;Method<Bind>(c,10)(c,0,1,&p);
@@ -132,32 +134,6 @@ public sealed unsafe partial class Renderer : IDisposable {
             Method<Topology>(c,24)(c,5);
             Resize(w,h);
         } catch { Dispose();throw; }
-    }
-    IP Shader(string entry,string profile,int slot) {
-        byte[] source;
-        using(var s=Assembly.GetExecutingAssembly().GetManifestResourceStream("Scene.hlsl"))
-        using(var buffer=new MemoryStream()){s.CopyTo(buffer);source=buffer.ToArray();}
-        IP code=Nil,errors=Nil,shader;
-        try{
-            int hr=D3DCompile(source,(IP)source.Length,"scene",Nil,Nil,entry,profile,1<<15,0,out code,out errors);
-            if(hr<0 && errors!=Nil)throw new InvalidOperationException(Marshal.PtrToStringAnsi(Method<Pointer>(errors,3)(errors)));
-            Check(hr,"Shader compiler");
-            Check(Method<MakeShader>(device,slot)(device,Method<Pointer>(code,3)(code),Method<Pointer>(code,4)(code),Nil,out shader),entry);
-            return shader;
-        } finally{Drop(ref code);Drop(ref errors);}
-    }
-    IP ImageTexture(Bitmap b){
-        Tex t=new Tex{w=b.Width,h=b.Height,levels=0,array=1,fmt=87,samples=1,bind=40,misc=1};
-        IP image=Nil,view=Nil;
-        try {
-            Check(Method<Create>(device,5)(device,&t,null,out image),"Texture "+t.w+"×"+t.h);
-            BitmapData data=b.LockBits(new Rectangle(0,0,b.Width,b.Height),ImageLockMode.ReadOnly,PixelFormat.Format32bppPArgb);
-            try {update(context,image,0,Nil,(void*)data.Scan0,(uint)data.Stride,0);}
-            finally{b.UnlockBits(data);}
-            Check(Method<NewView>(device,7)(device,image,Nil,out view),"Texture resource");
-            Method<Use>(context,54)(context,view);
-            return view;
-        } finally{Drop(ref image);}
     }
     public void Resize(int w,int h) {
         if(w<=0||h<=0||(w==width && h==height))return;
@@ -194,6 +170,7 @@ public sealed unsafe partial class Renderer : IDisposable {
     }
     public void Dispose(){
         if(context!=Nil)Method<Reset>(context,110)(context);
+        ReleasePasses();
         foreach(var pair in textures)Marshal.Release(pair.Value);textures.Clear();
         Drop(ref readback);Drop(ref rt);Drop(ref screen);Drop(ref swap);
         Drop(ref constant);Drop(ref blend);Drop(ref raster);Drop(ref sampler);Drop(ref ps);Drop(ref vs);Drop(ref context);Drop(ref device);

@@ -1,116 +1,63 @@
-# 水边的电车 · Mizube Desktop 3.0
+# 水边的电车 · Mizube Desktop 3.1 RC2
 
-富士山脚下的初夏，电车从水田边经过。池塘里有锦鲤和乌龟，窗边有人在照料盆栽。树下打盹的迷你雪纳瑞叫「兔兔」，一只蝴蝶落在它耳朵上，它才慢慢睁眼。
+![水边的电车，富士山下的水塘和列车](https://raw.githubusercontent.com/nisen0808-web/mizube-pond-desktop/v3.0.0/releases/v3.0.0/pond.png)
 
-**[下载 Windows x64 便携版](https://github.com/nisen0808-web/mizube-pond-desktop/releases/download/v3.0.0/Mizube_Desktop_3.0_Windows_x64.zip)**　·　[完整源码与纹理](https://github.com/nisen0808-web/mizube-pond-desktop/releases/download/v3.0.0/Mizube_Desktop_3.0_Source.zip)　·　[3.0 发布页](https://github.com/nisen0808-web/mizube-pond-desktop/releases/tag/v3.0.0)　·　[SHA-256](releases/v3.0.0/SHA256SUMS)
+Windows 10 / 11 x64 动态桌面，原画为 7680 × 2160。程序离线运行，四列车每五分钟循环。
 
-![3.0 实机渲染全景，朱红电车经过池塘，远处是富士山，左侧树下是兔兔](releases/v3.0.0/pond.png)
+[下载 3.1 RC2 候选版](https://github.com/nisen0808-web/mizube-pond-desktop/releases/tag/v3.1.0-rc.2) · [3.0 正式版](https://github.com/nisen0808-web/mizube-pond-desktop/releases/tag/v3.0.0) · [完整操作说明](desktop/使用说明.txt) · [早期版本与制作素材](https://github.com/nisen0808-web/mizube-pond-desktop/tree/archive-legacy-v3)
 
-[兔兔起身与抖毛 · 120 fps](https://github.com/nisen0808-web/mizube-pond-desktop/releases/download/v3.0.0/Mizube_Tutu_3.0_120fps.mp4)　·　[2.9 与 3.0 同步对比 · 120 fps](https://github.com/nisen0808-web/mizube-pond-desktop/releases/download/v3.0.0/Mizube_2.9_vs_3.0_120fps.mp4)
+## 先预览
 
-## 第一次使用
+将 Windows x64 ZIP 解压到新目录，双击 `Preview.cmd`。按 1 至 4 看列车，按 7 看雪纳瑞起身，Esc 退出。单独预览不会替换桌面或修改登录项。
 
-适用于 Windows 10 / 11 x64，使用系统的 .NET Framework 和 Direct3D 11。程序内置纹理，可离线运行。便携版未签名，请核对下载来源和校验值。
+退出旧版后，双击 `Mizube.exe` 或在预览中点「设为桌面」。首次成功应用时默认开启当前用户登录自启，可以在托盘关闭。运行 `Restore.cmd` 可结束当前桌面。需要回到 3.0 时，在原目录重新运行旧版，并核对自启选项。
 
-1. 退出旧版，把 Windows 压缩包完整解压到准备长期保留的目录。
-2. 双击 `Preview.cmd` 在窗口内预览，按 **7** 直接看兔兔起身、抖毛、趴回草地。单独预览不会修改登录设置。
-3. 点击预览窗口的「设为桌面」，或双击 `Mizube.exe`。首次成功设为桌面后，默认开启当前用户的「登录后自动运行」。可从托盘菜单取消，或双击 `DisableStartup.cmd` 关闭。双击 `Restore.cmd` 仅退出本次运行。
+## 这次更新
 
-主画面纹理为 7680 × 2160，比例 32∶9。窄屏可在托盘的「画面」里选择「显示全景」。默认上限为 120 帧/秒，可跟随显示器刷新率，最高 240 帧/秒。实际帧率取决于显卡、屏幕和 Windows 合成器。
+- 锁屏、熄屏、断开会话或单个普通窗口盖住目标屏幕工作区时暂停。收到 DXGI 遮挡状态后约每 250 毫秒试探一次。半透明窗口和多窗口拼接不计入工作区覆盖。
+- 电池供电最多 60 帧，系统省电模式最多 30 帧。托盘设置保存在当前用户目录，临时降帧和显示器断开不会改写选择。
+- 桌面默认开启均匀帧间隔。上限设为 120 时，144 Hz 屏幕目标为 72 帧，165 Hz 屏幕为 82.5 帧。选「自动」可以跟随更高刷新率。副屏按设备名匹配刷新率分数。可选在列车间歇降至最多 60 帧。
+- 预编译分层着色器，分批并行解码 PNG。保留 72 张原始贴图，只将使用中的 61 张嵌入 EXE。资源管理器重建桌面时保留健康设备和纹理。回退至软件渲染后，在播放期间约每 45 秒重试硬件。
+- 原画为默认模式。托盘里的高效模式和低显存模式可以分别开启，切换完成前会暂时占用额外显存。
 
-## 在预览里看什么
+| 预览入口 | 渲染方式 | 注意事项 |
+| --- | --- | --- |
+| `Preview.cmd` | 原画，逐帧绘制天空 | 默认推荐 |
+| `Preview-Efficient.cmd` | 30 Hz 天空缓存、倒影复用、裁剪六套图集 | 云层与局部采样有细微差别 |
+| `Preview-LowMemory.cmd` | 高效模式再加六张图集的 BC7 压缩 | 有损，局部边缘色差更明显，不支持时回退 |
 
-| 按键 | 画面 |
-| --- | --- |
-| 1、2 | 四节海蓝、朱红电车，分别向右和向左行驶 |
-| 3、4 | 六节蓝白、绯红新干线，分别向右和向左行驶 |
-| 5、6、7 | 兔兔打哈欠、甩头、起身抖毛 |
-| 空格、←、→ | 暂停或继续，前后移动 5 秒 |
+## 构建和验证
 
-3.0 调整了兔兔起身时的前肘支撑和后腿发力。站稳后先抖头颈，肩背、腰和尾巴依次跟上。列车每隔 75 秒出现一次，四列车走完一轮要 5 分钟。蝴蝶来访和天空的循环分别是 15 分钟、30 分钟。
+源码包可直接在 Windows x64 上执行下面的命令。仓库检出后请先进入 `desktop`。详细说明见 [开发文档](desktop/README.txt)。
 
-## 源码与构建
-
-[desktop](desktop) 包含可直接编译的 3.0 源码、[72 张纹理](desktop/assets)、[着色器](desktop/src/Scene.hlsl) 和检查工具。解压上方的源码包后，直接在解压目录运行下列命令。使用主分支时，先进入 `desktop` 目录。
-
-```powershell
-.\Build.cmd
-.\Build.cmd test
-.\Check.exe test-time
+```bat
+Build.cmd
+Build.cmd test
+qa\CheckCpu.cmd
+qa\CheckGpu.cmd
 ```
 
-第一条命令生成 `Mizube.exe`，后两条编译测试程序并检查 144,000 个列车时序采样点。详见[开发说明](desktop/README.txt)和[使用说明](desktop/使用说明.txt)。[3.0 离线归档](https://github.com/nisen0808-web/mizube-pond-desktop/tree/archive-v3) 保留了上述四份原始文件。
+[Windows 构建工作流](.github/workflows/publish-v31.yml) 从同次提交的干净源码包编译，运行 CPU 检查，核对 ZIP、生成构建来源证明并在发布前验证。显卡检查在本机单独运行。EXE 未做 Windows 代码签名。安装 GitHub CLI 后可以验证下载的 Windows 包。
 
----
-
-## 旧版 Living 与早期素材 · v1.0.0
-
-以下链接和还原步骤仅适用于旧版。编译和使用 3.0 无需下载这些素材。
-
-**[下载旧版 Living](https://github.com/nisen0808-web/mizube-pond-desktop/releases/download/v1.0.0/Mizube_Living_Desktop.zip)**　·　[看视频预览](https://github.com/nisen0808-web/mizube-pond-desktop/releases/download/v1.0.0/Mizube_Living_Preview.mp4)　·　[四车原分镜](https://github.com/nisen0808-web/mizube-pond-desktop/releases/download/v1.0.0/Mizube_Four_Trains_Storyboard.png)　·　[全部 18 项下载](https://github.com/nisen0808-web/mizube-pond-desktop/releases/tag/v1.0.0)
-
-[车身拉花原画 · 23040 × 6480 PNG](https://github.com/nisen0808-web/mizube-pond-desktop/releases/download/v1.0.0/Mizube_Daylight_Livery_23040x6480.png)　·　[精修原画 · 15360 × 4320 PNG](https://github.com/nisen0808-web/mizube-pond-desktop/releases/download/v1.0.0/Mizube_Daylight_Fine_15360x4320.png)
-
-![两列普通电车和两列新干线的四幅分镜](four-trains.jpg)
-
-上图是早期设计分镜。旧版 Living 保留两节车厢和草地上的兔子。
-
-### v1.0.0 完整下载
-
-**[旧版全部素材离线整包 ZIP · 约 3 GB](https://github.com/nisen0808-web/mizube-pond-desktop/archive/99e799ef5dea969ad191df2881987d46553b16d3.zip)**
-
-一次下载全部原件和源码。请把 ZIP 解压到较短的路径，保留 parts 目录，Windows 双击 Unpack.cmd，其他平台运行 python3 unpack.py。需要 Python 3.10 或更高版本。解压后请再预留 5 GB 可用空间。脚本校验完成后，原画和独立成品位于 Mizube/outputs，分层位于 Mizube/work。
-
-### 分项下载与断点恢复
-
-只想使用动态壁纸时，下载旧版 Living 桌面包即可。需要编辑原画或动画时，下载 [主分支 ZIP](https://github.com/nisen0808-web/mizube-pond-desktop/archive/refs/heads/main.zip)，解压后在有 `restore-assets.py` 的目录打开终端，使用 Python 3.10 或更高版本运行下面的命令。
-
-```powershell
-python restore-assets.py --dest Mizube --cache-dir cache
+```sh
+gh attestation verify Mizube_Desktop_3.1_RC2_Windows_x64.zip --repo nisen0808-web/mizube-pond-desktop --signer-workflow nisen0808-web/mizube-pond-desktop/.github/workflows/publish-v31.yml
 ```
 
-完整下载约 3.00 GB。保留下载缓存及还原的项目共需约 7.10 GB 空间。中断后可重跑同一条命令，已完整下载的文件会通过校验后复用。省去 `--cache-dir cache` 可在还原后自动移除临时包。
+## 本机测试记录
 
-只取四车分镜及列车素材时可运行
+在同一台 Windows 电脑上，`Pacing30.exe` 对 380 至 404 秒场景按 120 Hz 离屏绘制 2,880 帧，分辨率 7680 × 2160。下表为一次顺序测试的 GPU 时间戳，受频率、驱动和负载影响。
 
-```powershell
-python restore-assets.py --dest Mizube --only Mizube_Four_Trains_Storyboard.png --only Mizube-01-Four-Trains.zip --only Mizube-00-Sources.zip
-```
+| 模式 | 每帧平均耗时 | 第 95 百分位耗时 |
+| --- | ---: | ---: |
+| 3.0 | 0.878 ms | 1.282 ms |
+| 3.1 RC2 原画 | 0.595 ms | 0.877 ms |
+| 3.1 RC2 高效 | 0.577 ms | 2.007 ms |
 
-| 素材包 | 主要内容 |
-| --- | --- |
-| 00、01 | 制作源码，普通车和新干线车身、倒影、分镜原图及定位数据 |
-| 02、03 | 底图、遮挡图层、树叶、动物姿态和分件 |
-| 04、05 | 横幅绘画和大幅输出，最高 61440 × 17280 JPG |
-| 06、07 | 分区原画、岸边细节、轨道和透视调整素材 |
-| 08、09、10 | 自动播放、早期插画版本及水塘原型 |
-| Autoplay、Smooth、Living | 三代独立桌面包。部分场景图层和视频由还原工具从这些包里提取 |
+缓存更新时单帧更重，高效模式在这轮的第 95 百分位耗时更高。隐藏窗口另测 2,400 帧，平均提交 119.94 帧/秒，有 1 次间隔超过 12 ms。实际显示帧率与能耗需要在目标电脑上测量。
 
-如使用 Git 只获取源码，请选 `git clone --single-branch --branch main https://github.com/nisen0808-web/mizube-pond-desktop.git`。单独的 `archive-v1` 分支用于封装发布文件，正常下载无需处理分块。
+- 在同轮 `Check.exe test-speed 7680 2160 360` 中，3.0 报告加载用时 5,243 ms，本版原画为 1,075 ms。另以 1024 × 288 绘制两遍 30 分钟循环，共 144,000 帧，按秒抽查的 1,800 对画面完全一致。
+- 3.0 与本版默认模式导出的 14 张 1920 × 540 样本逐字节一致。原画与高效模式的 4 张 7680 × 2160 样本，RGB 每通道平均绝对差约 0.019/255，最大 37/255。
+- 仅开启 BC7 相比原画约省 322 MiB。先开高效再开 BC7 约再省 268 MiB。数字按图集和各级 mip 计算，不含驱动分配、窗口缓冲及切换开销。BC7 在另 4 张 7680 × 2160 样本中，单通道最大差 122/255。
+- 模拟会话和电源通知、遮挡状态、窗口重建、WARP 切回硬件均已检查。主屏做过实测，59.94/119.88 Hz 副屏使用模拟路径验证。尚未实测真实锁屏、断电、异刷新率多屏及驱动重启。
 
-### 早期源码目录
-
-| 目录 | 内容 |
-| --- | --- |
-| [concept4](work/living_master/concept4) | 新干线、双向行驶、倒影及四车分镜合成 |
-| [concept3](work/living_master/concept3) | 加长的两列普通车、鱼龟姿态与场景定位 |
-| [living2](work/living_master/living2) | 树叶、飞鸟、池水、动物动作与视频导出 |
-| [pkg](work/living_master/pkg) | 分层场景、铁轨遮挡、光影和水面 |
-| [smooth](work/living_master/smooth) | Windows 播放器与帧率检查工具 |
-| [still_fine](work/still_fine) · [still_perspective](work/still_perspective) | 原画拼接、透视和细节调整 |
-
-v1.0.0 的素材文件按 SHA-256 去重，清单对应 1,642 个路径，完整还原约 4.10 GB。[文件清单](manifest.json) · [下载包 SHA-256](SHA256SUMS)
-
-### 旧版 Windows 桌面
-
-将 `Mizube_Living_Desktop.zip` 完整解压到新目录。双击 `Preview.cmd` 预览，`Apply-Wallpaper.cmd` 应用，`Restore-Wallpaper.cmd` 恢复原壁纸。便携播放器适用于 Windows 10 / 11 x64，依赖 Microsoft Edge WebView2 Runtime。
-
-同一画面有两条 7680 × 2160 静音视频，均循环 32 秒。可直接播放包里的 `scene.mp4`（60 fps）或 `scene120.mp4`（120 fps）。播放器会按刷新率和解码能力选择帧率。
-
-### 旧版文件说明
-
-[还原工具](restore-assets.py) 只依赖 Python 标准库。运行 `python restore-assets.py --list` 查看文件名。使用本地完整的下载包时，运行 `python restore-assets.py --packs-dir packs --dest Mizube`。该工具会校验每个下载包和还原后的文件，遇到内容不一致的同名文件会停止。多个版本共用相同的图片及视频，直接分别解压部分 ZIP 无法还原全部路径。
-
-历史制作脚本保留原来的相对目录，部分脚本依赖 FFmpeg、Node.js、浏览器及图像处理库。已移除本机用户目录和调试记录。桌面运行无需安装这些制作工具。
-
-早期实拍实验引用的 [锦鲤](https://www.pexels.com/video/koi-fishes-856951/) 和 [林溪](https://www.pexels.com/video/stream-in-forest-13879922/) 可从 Pexels 原页面获取。归档不包含这两段实拍视频及其衍生视频包。第三方组件的许可见各自随附文件。
+3.0 及更早的源码、素材、旧工作流和发布记录完整保存在 [归档分支](https://github.com/nisen0808-web/mizube-pond-desktop/tree/archive-legacy-v3)。3.1 分支只保留本版自包含的桌面项目和构建流程。

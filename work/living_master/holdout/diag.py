@@ -1,2 +1,0 @@
-exec(open('work/living_master/holdout/locate.py').read().split('for i,(u,v) in enumerate')[0]);
-for name,box,k in [('left',(0,1140,1030,1710),1),('trunk',(680,1110,3030,1705),.62),('brush',(5110,1330,6180,1710),1),('branches',(2200,1050,3150,1450),1),('branches2',(4200,1040,5110,1280),1),('signals',(10770,1120,11570,1700),.95),('boxes',(11430,1470,12400,1710),1),('nearbank',(1710,2220,2935,2750),.85),('reflectc',(10720,2220,12420,2760),.70),('rcbrush',(5300,2200,6260,2730),1)]:draw(name,box,k)

@@ -1,4 +1,4 @@
-﻿Mizube Desktop 3.0   /   可重建源码与纹理
+﻿Mizube Desktop 3.1 RC2   /   可重建源码与纹理
 
 本包为开发留档。运行成品只需 Mizube.exe。
 本包已包含全部渲染纹理，无需下载第一版或使用第三方开发工具即可重新编译。
@@ -12,11 +12,35 @@
   Check.exe test-final 7680 2160 0 4.9 6.4 7 9.1 21.3 65.2 66.65 81.1 153.45 209.1 227.45 300 382.1 1800
 
 src 包含桌面图层管理、托盘、预览、云层与水面渲染、农人、蝴蝶、池畔生物、树叶与四列车时序代码。
-assets 中的 72 项纹理和 Scene.hlsl 会编入程序。应用为 x64，目标是 Windows 10 / 11 桌面。
+assets 保留 72 张原 PNG。Build.rsp 列出当前使用的 61 张及预编译着色器包 obj/Scene.shaders，Build.cmd 和 build.py 共用这份清单。应用为 x64，目标是 Windows 10 / 11 桌面。
 --host-test 用独立窗口模拟两种桌面结构，没有替换系统壁纸。
-窗口通过 Present(0) 提交画面并用 DwmFlush 等待桌面合成器，主循环按高精度时钟限速。
+窗口通过 Present(0) 提交画面。主屏配合 DwmFlush，副屏按 QueryDisplayConfig 中的刷新率分数和高精度定时器调度，读取失败时回退至 GDI。
 Panel27 和 Continuous29 统计的是窗口帧间隔，无法测量物理面板实际显示的帧数。
 运行前请先阅读 使用说明.txt。
+
+3.1 RC2 编译与验证
+从解压后的源码目录依次执行
+  Build.cmd
+  Build.cmd test
+  qa\CheckCpu.cmd
+  qa\CheckGpu.cmd
+
+Build.cmd 先编译 tools\ShaderBuild.cs，再由系统 d3dcompiler_47.dll 生成一个顶点和七个像素着色器。运行时直接加载字节码。PNG 解码最多同时处理三张，上传由渲染器的拥有线程完成。
+CheckCpu 覆盖 144000 步列车时序、偏好迁移、刷新率分频、间歇调度、动物与室内动作、快捷键和隔离目录内的登录快捷方式。GitHub Windows 构建从源码包解压后执行同样的命令。
+CheckGpu 需要支持 D3D11 和 BC7 的硬件，包含隐藏窗口、离屏时间戳、软件渲染回退和恢复测试。会在内存里同时持有多个渲染器，建议预留至少 3 GiB 可用显存。
+Power31 用真实通知窗口接收模拟会话和电源消息，模拟 Present 返回值。Recovery31 在测试窗口中重建桌面结构，测试设备保留、失效撤销、WARP 恢复和模式切换。
+Graphics31 检查 30 Hz 缓存、跳转和 1800 秒循环，在四种分辨率比较原画和高效模式。Atlas31 检查格子对齐与非透明像素。Bc7Test 比较压缩前后的 RGB 差异并报告含 mip 的理论字节数。
+Continuous29 跳过 Runner.Start，统计隐藏窗口提交间隔。Pacing30 通过 D3D 时间戳记录离屏耗时，可在秒数后追加 --efficient 或 --bc7。不能从这些数据推断实际耗电、面板显示帧数或所有显卡的性能。
+实际锁屏、熄屏、笔记本供电、异刷新率多屏和驱动重启仍需在对应设备上验收。
+
+可选渲染模式
+  Mizube.exe --preview
+  Mizube.exe --preview --efficient
+  Mizube.exe --preview --efficient --bc7
+也可以把 --preview 改为 --desktop 应用桌面。托盘的「高效模式」使用裁剪后的六套图集和 7680 × 576 天空缓存。缓存由天空与倒影复用，软件模式或分配失败时直接计算天空。
+「低显存模式」仅在支持的硬件上对 branch250、branch251、perch25、desk27type、house25down、house25east 做 BC7 mode 6 / 4 编码。压缩有损，不改磁盘原图。两种模式独立，默认均关闭。
+电池限帧、省电限帧和显示器暂时缺失不覆盖偏好。使用原生 WTS 会话和显示电源通知。DXGI 报告遮挡后，暂停绘制并隔约 250 ms 用 PRESENT_TEST 查看是否恢复。
+保留所有原素材。若要恢复历史贴图的嵌入，请在 Build.rsp 中显式添加。arings 为在用的水面涟漪。
 
 当前用户登录
 AutoLaunch.cs 使用 Windows Shell 的快捷方式接口。首次成功挂载后为当前用户创建 Mizube Desktop.lnk，参数 --login。
@@ -101,7 +125,7 @@ Foot30 固定检查两次全身抖毛时四个脚掌中心与趾端轮廓。Paci
   python house25.py
   "%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /optimize+ /platform:x64 /r:System.Drawing.dll Desk27.cs
   Desk27.exe
-  若需重新生成植被、池塘、天空及列车，早期素材见 https://github.com/nisen0808-web/mizube-pond-desktop
+  若需重新生成植被、池塘、天空及列车，早期素材见 https://github.com/nisen0808-web/mizube-pond-desktop/tree/archive-legacy-v3
   使用 Python 3.12、Pillow、NumPy，先还原原始项目的 work/living_master 目录。
   python prepare.py <living_master>
   python grove.py <living_master/living2/stage> assets

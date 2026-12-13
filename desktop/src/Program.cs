@@ -6,7 +6,8 @@ using System.Runtime.InteropServices;
 [assembly: AssemblyTitle("水边的电车 · 兔兔与蝴蝶")]
 [assembly: AssemblyProduct("Mizube Desktop")]
 [assembly: AssemblyDescription("Summer pond | Animated desktop for Windows")]
-[assembly: AssemblyVersion("3.0.0.0")]
+[assembly: AssemblyVersion("3.1.0.0")]
+[assembly: AssemblyInformationalVersion("3.1.0-rc.2")]
 static class Program {
     [STAThread] public static int Main(string[] args) {
         try {

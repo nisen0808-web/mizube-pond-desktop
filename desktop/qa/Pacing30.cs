@@ -68,6 +68,8 @@ unsafe class Pacing30 {
     [STAThread] static int Main(string[] args) {
         if(args.Length<1){Console.Error.WriteLine("Pacing30.exe <Mizube.exe> [start second=380] [seconds=24]");return 2;}
         var a=Assembly.LoadFrom(args[0]);var r=a.GetType("Renderer");
+        if(Array.IndexOf(args,"--efficient")>=0)r.GetField("EfficientGraphics").SetValue(null,true);
+        if(Array.IndexOf(args,"--bc7")>=0)r.GetField("UseBc7").SetValue(null,true);
         var start=args.Length>1?double.Parse(args[1],System.Globalization.CultureInfo.InvariantCulture):380;
         int blockCount=args.Length>2?int.Parse(args[2]):24;
         if(blockCount<1 || blockCount>90)throw new ArgumentOutOfRangeException("seconds");

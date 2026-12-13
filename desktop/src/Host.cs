@@ -1,4 +1,4 @@
-// Windows 10 / 11, .NET Framework. All HWND and Direct3D work lives on one STA.
+// Windows 10 / 11. Window operations and presentation stay on the STA.
 using System;
 using System.ComponentModel;
 using System.Diagnostics;
@@ -9,7 +9,7 @@ using System.Text;
 using System.Threading;
 using System.Windows.Forms;
 
-public static class Host
+public static partial class Host
 {
     const string Title = "水边的电车";
     const int Layered=0x80000, NoRedirect=0x200000, Transparent=0x20, NoActivate=0x08000000;
@@ -48,7 +48,6 @@ public static class Host
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h,out uint pid);
     [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr h,int dir);
     [DllImport("user32.dll")] static extern IntPtr GetParent(IntPtr h);
-    [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] static extern bool IsWindow(IntPtr h);
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
     [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
@@ -92,9 +91,19 @@ public static class Host
                 if(Math.Abs(rate-mode)<1.05)return rate;
             }
         }
-        return mode;
+        double path=DisplayTiming.PathRate(display.DeviceName,mode);
+        return path>0?path:mode;
     }
     static double Cadence(double refresh,int cap,bool software,out int sync) {
+        // Keep every frame on screen for an integral number of refreshes.
+        // For example 144 Hz capped at 120 targets 72 fps, not 120/144 judder.
+        int ceiling=software?30:(cap==0?240:cap);
+        // A 120.001 Hz timing must not drop a nominal 120 Hz panel to 60.
+        // Tolerate 0.05% clock drift but still enforce the absolute deadline.
+        sync=Math.Max(1,(int)Math.Ceiling(refresh/(ceiling*1.0005)));
+        return Math.Max(1.0/ceiling,sync/refresh);
+    }
+    static double FixedCadence(double refresh,int cap,bool software,out int sync) {
         int ceiling=software?30:(cap==0?240:cap);
         double fps=Math.Min(refresh,ceiling);
         // Wait for an integral number of compositor refreshes if possible.
@@ -102,6 +111,16 @@ public static class Host
         int divisor=(int)Math.Round(refresh/fps);
         sync=divisor>=1 && divisor<=4 && Math.Abs(refresh-fps*divisor)<1.05 ? divisor:1;
         return Math.Max(1/fps,sync/refresh);
+    }
+    static int TrainCap(double t,int cap) {
+        // Four trains at 75 s intervals. Ramp up before entry and leave the
+        // tail at full speed for 1.5 s before dropping through a 120 fps tier.
+        t=(t%300+300)%300;
+        double slot=t%75;
+        double gap=Math.Min(75-slot,slot-(t<150?16:6));
+        if(gap<=1.5)return cap;
+        int ceiling=gap<=3?120:60;
+        return cap==0?ceiling:Math.Min(cap,ceiling);
     }
     static Screen Display(string device) {
         if(!String.IsNullOrEmpty(device)) foreach(Screen s in Screen.AllScreens)
@@ -333,7 +352,7 @@ public static class Host
             var apply=AddButton(line,"设为桌面",102,delegate{
                 try {
                     using(Process p=Process.Start(new ProcessStartInfo(Application.ExecutablePath){
-                        Arguments="--desktop",UseShellExecute=false,WorkingDirectory=AppDomain.CurrentDomain.BaseDirectory,
+                        Arguments="--desktop"+(Renderer.EfficientGraphics?" --efficient":"")+(Renderer.UseBc7?" --bc7":""),UseShellExecute=false,WorkingDirectory=AppDomain.CurrentDomain.BaseDirectory,
                         CreateNoWindow=true,WindowStyle=ProcessWindowStyle.Hidden})) {}
                     Close();
                 }catch(Exception ex){MessageBox.Show(this,ex.Message,Title);}
@@ -406,8 +425,13 @@ public static class Host
         Player win;
         Surface layer;
         Renderer renderer;
-        string target;
+        readonly RendererChange replacement=new RendererChange();
+        DesktopPower power;
+        string target,preferred;
+        double nextProbe,powerPoll;
+        bool covered,started;
         int hz=60,cap=120,width,height,tries;
+        bool evenCadence=true,adaptive,secondary;
         double refresh=60,scheduledPeriod;
         double next,poll,baseTime,position,skyPosition,retry,attachedAt;
         IntPtr lastRequest;
@@ -427,6 +451,7 @@ public static class Host
         }
         public void Toggle() {
             FreezeAt(clock.Now); paused=!paused;dirty=true;
+            if(paused)replacement.Invalidate(clock.Now,renderer!=null && renderer.MatchesSettings);
             if(tray!=null) {
                 tray.Text=Title+(paused?"  ·  已暂停":"  ·  正在播放");
                 pause.Text=paused?"继续播放":"暂停";
@@ -454,6 +479,15 @@ public static class Host
             }
 #endif
         }
+        void Remember(){
+            dirty=true;
+            if(preview)return;
+            var choice=new DesktopPreferences{Cap=cap,Monitor=preferred,Panorama=Renderer.Panorama};
+            choice.EfficientGraphics=Renderer.EfficientGraphics;choice.LowMemory=Renderer.UseBc7;
+            choice.EvenCadence=evenCadence;choice.Adaptive=adaptive;
+            if(!choice.Save(DesktopPreferences.DefaultPath) && tray!=null)
+                tray.ShowBalloonTip(4000,Title,"本次更改已生效，未能保存到下次启动。",ToolTipIcon.Warning);
+        }
         void BuildTray() {
             menu=new ContextMenuStrip{ShowImageMargin=false,ShowCheckMargin=true};
             var logo=new ToolStripMenuItem(Title+"   ·   兔兔"){Enabled=false};
@@ -469,13 +503,35 @@ public static class Host
             frameRate=new ToolStripMenuItem("帧率上限");
             for(int i=0;i<Rates.Length;i++){
                 int n=i;
-                rateItems[i]=new ToolStripMenuItem(RateName(Rates[i]),null,delegate{cap=Rates[n];dirty=true;});
+                rateItems[i]=new ToolStripMenuItem(RateName(Rates[i]),null,delegate{cap=Rates[n];Remember();});
                 frameRate.DropDownItems.Add(rateItems[i]);
             }
+            frameRate.DropDownItems.Add(new ToolStripSeparator());
+            var even=new ToolStripMenuItem("均匀帧间隔（按刷新率整数分频）",null,delegate{
+                evenCadence=!evenCadence;Remember();
+            });
+            var quiet=new ToolStripMenuItem("列车间歇降至最多 60 帧",null,delegate{
+                adaptive=!adaptive;Remember();
+            });
+            frameRate.DropDownItems.Add(even);
+            frameRate.DropDownItems.Add(quiet);
+            var targetRate=new ToolStripMenuItem(){Enabled=false};
+            frameRate.DropDownItems.Add(targetRate);
             menu.Items.Add(frameRate);
             var picture=new ToolStripMenuItem("画面");
-            var fill=picture.DropDownItems.Add("铺满屏幕",null,delegate{Renderer.Panorama=false;dirty=true;}) as ToolStripMenuItem;
-            var whole=picture.DropDownItems.Add("显示全景",null,delegate{Renderer.Panorama=true;dirty=true;}) as ToolStripMenuItem;
+            var fill=picture.DropDownItems.Add("铺满屏幕",null,delegate{Renderer.Panorama=false;Remember();}) as ToolStripMenuItem;
+            var whole=picture.DropDownItems.Add("显示全景",null,delegate{Renderer.Panorama=true;Remember();}) as ToolStripMenuItem;
+            picture.DropDownItems.Add(new ToolStripSeparator());
+            var efficient=new ToolStripMenuItem("高效模式（天空缓存与图集裁剪）",null,delegate{
+                Renderer.EfficientGraphics=!Renderer.EfficientGraphics;
+                RefreshGraphics();Remember();
+            });
+            picture.DropDownItems.Add(efficient);
+            var memory=new ToolStripMenuItem("低显存模式（有损 BC7）",null,delegate{
+                Renderer.UseBc7=!Renderer.UseBc7;
+                RefreshGraphics();Remember();
+            });
+            picture.DropDownItems.Add(memory);
             menu.Items.Add(picture);
             monitor=new ToolStripMenuItem("显示器");
             menu.Items.Add(monitor);
@@ -498,7 +554,21 @@ public static class Host
                 catch{login.Checked=false;}
 #endif
                 for(int i=0;i<Rates.Length;i++)rateItems[i].Checked=cap==Rates[i];
+                even.Checked=evenCadence;quiet.Checked=adaptive;
+                int divisor;
+                double planned=1/FramePeriod(clock.Now,out divisor);
+                targetRate.Text=String.Format("当前目标 {0:0.##} 帧/秒",planned);
                 frameRate.Text=renderer!=null&&renderer.Software?"帧率上限（软件渲染，最高 30 帧）":"帧率上限（当前屏幕 "+hz+" Hz）";
+                if(power!=null && power.Limit!=0 && renderer!=null && !renderer.Software)
+                    frameRate.Text=power.Limit==30?"帧率上限（省电模式，最高 30 帧）":"帧率上限（电池供电，最高 60 帧）";
+                memory.Checked=Renderer.UseBc7;
+                memory.Text=renderer!=null && renderer.RequestedBc7!=Renderer.UseBc7?
+                    (paused?"低显存模式（继续播放后生效）":"低显存模式（等待切换）"):
+                    Renderer.UseBc7 && renderer!=null && renderer.Bc7Textures==0?
+                    "低显存模式（当前回退至原纹理）":"低显存模式（有损 BC7）";
+                efficient.Checked=Renderer.EfficientGraphics;
+                efficient.Text=renderer!=null && renderer.UsesEfficientGraphics!=Renderer.EfficientGraphics?
+                    (paused?"高效模式（继续播放后生效）":"高效模式（等待切换）"):"高效模式（天空缓存与图集裁剪）";
                 fill.Checked=!Renderer.Panorama;whole.Checked=Renderer.Panorama;
                 while(monitor.DropDownItems.Count>0) {
                     var first=monitor.DropDownItems[0];monitor.DropDownItems.RemoveAt(0);first.Dispose();
@@ -508,7 +578,7 @@ public static class Host
                     string device=s.DeviceName;
                     var item=new ToolStripMenuItem(String.Format("屏幕 {0}   {1} × {2}{3}",n++,s.Bounds.Width,s.Bounds.Height,s.Primary?"   主屏":""));
                     item.Checked=device==target;
-                    item.Click+=delegate{target=device; poll=0;dirty=true;};
+                    item.Click+=delegate{preferred=device; poll=0;Remember();};
                     monitor.DropDownItems.Add(item);
                 }
             };
@@ -518,7 +588,11 @@ public static class Host
             tray.MouseClick+=delegate(object sender,MouseEventArgs e){if(e.Button==MouseButtons.Left)ShowMenu();};
         }
         void ShowMenu(){if(menu!=null&&!menu.Visible)menu.Show(Cursor.Position);}
+        void RefreshGraphics(){
+            replacement.Invalidate(clock.Now,false);
+        }
         void Release() {
+            replacement.Invalidate(clock.Now,true);
             if(renderer!=null) {
                 var r=renderer; renderer=null;
                 try{r.Dispose();}finally{width=height=0;}
@@ -526,7 +600,13 @@ public static class Host
             if(layer!=null){layer.Dispose();layer=null;}
         }
         void Load(IntPtr hwnd,int w,int h) {
-            renderer=new Renderer(hwnd,w,h);
+            if(renderer!=null){
+                // A retained device has no back buffer after Explorer exits.
+                try{renderer.AttachWindow(hwnd,w,h);}
+                catch(InvalidOperationException){renderer.Dispose();renderer=null;}
+            }
+            if(renderer==null)renderer=new Renderer(hwnd,w,h);
+            replacement.Invalidate(clock.Now,renderer.MatchesSettings);
             width=w;height=h;dirty=true;next=0;
         }
         void BeginDesk() {
@@ -536,9 +616,9 @@ public static class Host
             if((desk==null || !desk.Ready) && (lastRequest!=prog||tries==7)) {
                 Desk.Request(prog);lastRequest=prog;desk=Desk.Locate(prog);
             }
-            var s=Display(target);
+            var s=Display(preferred);
             if(s==null) throw new InvalidOperationException("找不到显示器。");
-            target=s.DeviceName;refresh=RefreshRate(s);hz=(int)Math.Round(refresh);
+            target=s.DeviceName;secondary=!s.Primary;refresh=RefreshRate(s);hz=(int)Math.Round(refresh);
             layer=new Surface(desk,s.Bounds);
             Load(layer.Handle,s.Bounds.Width,s.Bounds.Height);
             layer.Place(s.Bounds,true);
@@ -547,52 +627,92 @@ public static class Host
             ConfigureFirstRun();
         }
         void Recover(Exception e) {
-            Release();
+            Suspend(true);
+            if(!preview && renderer!=null && renderer.DeviceHealthy &&
+               (layer==null || !layer.desk.Contains(layer.Handle) || FindWindow("Progman",null)!=layer.desk.prog)){
+                if(layer!=null){
+                    renderer.DetachWindow();
+                    width=height=0;
+                    layer.Dispose();layer=null;
+                }
+            }else Release();
             // Explorer may still be constructing the desktop at logon.
             // Keep pumping messages during the wait, including Stop requests.
             if(++tries>(FromLogin?46:14))throw new InvalidOperationException("动态桌面未能启动，原壁纸保持不变。\n请确认资源管理器正常运行，并从已解压的文件夹打开程序。\n\n"+e.Message,e);
             retry=clock.Now+(FromLogin?2.0:tries<=3?.28:1.0);
         }
-        bool Covered(Rectangle b) {
-            var fg=GetForegroundWindow();
-            if(fg==Z||fg==layer.desk.prog||fg==layer.desk.parent||fg==layer.desk.iconRoot||IsIconic(fg)||!IsWindowVisible(fg))return false;
-            RC r;
-            return GetWindowRect(fg,out r) && r.l<=b.Left && r.t<=b.Top && r.r>=b.Right && r.b>=b.Bottom;
+        void Suspend(bool sleep) {
+            if(sleep==suspended)return;
+            FreezeAt(clock.Now);suspended=sleep;dirty=true;
+            if(sleep)replacement.Invalidate(clock.Now,renderer!=null && renderer.MatchesSettings);
+            next=0;
         }
         void Survey() {
-            bool sleep;
             if(preview) {
-                sleep=win.WindowState==FormWindowState.Minimized;
-                refresh=RefreshRate(Screen.FromControl(win));hz=(int)Math.Round(refresh);
+                covered=win.WindowState==FormWindowState.Minimized;
+                if(clock.Now-attachedAt>10)tries=0;
+                Screen display=Screen.FromControl(win);
+                secondary=!display.Primary;refresh=RefreshRate(display);hz=(int)Math.Round(refresh);
             } else {
-                Screen s=Display(target);
+                Screen s=Display(preferred);
                 if(s==null || layer==null || !layer.desk.Contains(layer.Handle) || FindWindow("Progman",null)!=layer.desk.prog)
                     throw new InvalidOperationException("资源管理器正在重建桌面图层。");
-                refresh=RefreshRate(s);hz=(int)Math.Round(refresh);
+                secondary=!s.Primary;refresh=RefreshRate(s);hz=(int)Math.Round(refresh);
                 if(target!=s.DeviceName || !layer.Aligned(s.Bounds)) {
                     target=s.DeviceName;
                     layer.Place(s.Bounds,true);
                     dirty=true;
                 }
-                sleep=Covered(s.Bounds);
+                covered=Covered(layer.desk.iconRoot,s.WorkingArea);
                 if(clock.Now-attachedAt>10)tries=0;
             }
-            if(sleep!=suspended) {
-                FreezeAt(clock.Now); suspended=sleep;dirty=true;
-            }
+        }
+        double FramePeriod(double now,out int sync){
+            int limit=DesktopPower.EffectiveCap(cap,power==null?0:power.Limit);
+            if(!preview && adaptive)limit=TrainCap(position+Delta(now),limit);
+            bool software=renderer!=null && renderer.Software;
+            double period=!preview && evenCadence ? Cadence(refresh,limit,software,out sync)
+                                                  : FixedCadence(refresh,limit,software,out sync);
+            // DwmFlush has no output selector. On another monitor use its own
+            // fractional period and the high-resolution waitable timer.
+            if(secondary)sync=0;
+            return period;
         }
         void Step() {
             double now=clock.Now;
             if(!preview) {
                 if(stop.WaitOne(0)){End();return;}
                 if(activate.WaitOne(0))ShowMenu();
-                if(renderer==null) {
-                    if(now<retry){clock.Wait(Math.Min(.10,retry-now));return;}
-                    BeginDesk(); poll=0;
+            }
+            if(power!=null) {
+                if(power.Changed || now>=powerPoll){
+                    if(power.Changed)poll=0;
+                    power.Survey();powerPoll=now+.8;
                 }
+                if(power.Hidden){Suspend(true);clock.Wait(.10);return;}
+            }
+            if(!preview && layer==null) {
+                if(now<retry){clock.Wait(Math.Min(.10,retry-now));return;}
+                BeginDesk(); poll=0;
+                if(!started){Seek(0);started=true;}
+                now=clock.Now;
+            }
+            if(preview && renderer==null){
+                if(now<retry){clock.Wait(Math.Min(.10,retry-now));return;}
+                Load(win.surface.Handle,Math.Max(1,win.surface.Width),Math.Max(1,win.surface.Height));
+                attachedAt=clock.Now;poll=0;now=clock.Now;
             }
             if(now>=poll){Survey();poll=clock.Now+.8;}
-            if(suspended || (paused&&!dirty)){clock.Wait(.10);return;}
+            if(covered){Suspend(true);clock.Wait(.10);return;}
+            // Hidden QA surfaces call Step without Start. Real windows get the
+            // notification listener at Start, which also enables idle probing.
+            if(power!=null && renderer.Occluded){
+                Suspend(true);
+                if(now<nextProbe){clock.Wait(Math.Min(.10,nextProbe-now));return;}
+                if(!renderer.ProbeVisibility()){nextProbe=clock.Now+.25;clock.Wait(.10);return;}
+            }
+            Suspend(false);
+            if(paused&&!dirty){clock.Wait(.10);return;}
             var size=preview?win.surface.ClientSize:layer.bounds.Size;
             if(size.Width<1 || size.Height<1){clock.Wait(.05);return;}
             if(size.Width!=width || size.Height!=height) {
@@ -600,7 +720,7 @@ public static class Host
                 width=size.Width;height=size.Height; dirty=true;
             }
             int sync;
-            double period=Cadence(refresh,cap,renderer.Software,out sync);
+            double period=FramePeriod(clock.Now,out sync);
             renderer.SyncInterval=sync;
             now=clock.Now;
             // Absolute deadlines: Present may have already waited for the next
@@ -614,7 +734,14 @@ public static class Host
             double sample=(position+dt)%Renderer.MeadowPeriod;
             if(preview)win.ShowTime(sample%300,paused);
             dirty=false;next+=period;
-            renderer.Draw(sample,skyPosition+dt,true);
+            Renderer fresh=paused || ending ? null : replacement.TryFrame(renderer,now,
+                preview?win.surface.Handle:layer.Handle,width,height,sample,skyPosition+dt);
+            if(fresh==null)renderer.Draw(sample,skyPosition+dt,true);
+            else{
+                var old=renderer;renderer=fresh;old.Dispose();
+                dirty=true;
+            }
+            if(power!=null && renderer.Occluded){Suspend(true);nextProbe=clock.Now+.25;}
         }
         void Idle(object sender,EventArgs args) {
             if(busy||ending)return;
@@ -624,7 +751,7 @@ public static class Host
                 while(!ending&&!PeekMessage(out msg,Z,0,0,0)) {
                     try {Step();}
                     catch(Exception e) {
-                        if(preview)throw;
+                        if(preview && renderer!=null && renderer.DeviceHealthy)throw;
                         Recover(e);
                     }
                 }
@@ -633,14 +760,17 @@ public static class Host
         }
         Exception error;
         public int Start() {
+            power=new DesktopPower();
             if(preview) {
                 win=new Player(this); win.Show(); win.PerformLayout();
                 Load(win.surface.Handle,Math.Max(1,win.surface.Width),Math.Max(1,win.surface.Height));
                 Seek(5.0);
             }else{
+                var prefs=DesktopPreferences.Load(DesktopPreferences.DefaultPath,Rates);
+                Renderer.EfficientGraphics|=prefs.EfficientGraphics;Renderer.UseBc7|=prefs.LowMemory;
+                evenCadence=prefs.EvenCadence;adaptive=prefs.Adaptive;
+                preferred=prefs.Monitor; cap=prefs.Cap; Renderer.Panorama=prefs.Panorama;
                 BuildTray();
-                try{BeginDesk();}catch(Exception e){Recover(e);}
-                Seek(0);
             }
             Application.Idle+=Idle;
             try{Application.Run(app);}finally{Application.Idle-=Idle;}
@@ -649,6 +779,7 @@ public static class Host
         }
         public void Dispose(){
             ending=true;
+            if(power!=null)power.Dispose();
             if(tray!=null){tray.Visible=false;tray.Dispose();}
             if(menu!=null)menu.Dispose();
             Release();
@@ -741,6 +872,8 @@ public static class Host
             Application.EnableVisualStyles();
             Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
             emblem=Icon.ExtractAssociatedIcon(Application.ExecutablePath)??SystemIcons.Application;
+            Renderer.UseBc7=Array.IndexOf(args,"--bc7")>=0;
+            Renderer.EfficientGraphics=Array.IndexOf(args,"--efficient")>=0;
             Renderer.Panorama=mode=="--preview";
             if(mode=="--preview"){
                 using(var player=new Runner(true,null,null))return player.Start();

@@ -11,6 +11,7 @@ public sealed unsafe partial class Renderer {
     // Signed width is a horizontal mirror about a fixed joint. All sprites use premultiplied RGBA.
     void Sprite(string id,double x,double y,double width,double height,double alpha=1,double angle=0,double pivotX=0,double pivotY=0,double u=0,double v=0,double uw=1,double vh=1){
         if(alpha<.0001||width==0||height==0)return;
+        SelectPixel(PixelFor(layer));
         IP view=textures[id];
         if(view!=last){bind(context,0,1,&view);last=view;}
         float* p=stackalloc float[36];
@@ -28,6 +29,7 @@ public sealed unsafe partial class Renderer {
                  double px,double py,double index,int cols,int rows,double alpha=1) {
         int n=Math.Max(0,Math.Min(cols*rows-1,(int)index));
         int priorLayer=layer;float priorValue=dogValue;
+        FitAtlas(id,ref width,ref height,ref px,ref py);
         layer=20;dogValue=(float)(index-n);
         Sprite(id,x,y,width,height,alpha,angle,px,py,(n%cols)/(double)cols,
                (n/cols)/(double)rows,1.0/cols,1.0/rows);
@@ -88,6 +90,7 @@ public sealed unsafe partial class Renderer {
         lod=(float)(level<0 ? Math.Max(-1,level) : Math.Max(0,level-.16));
         phase=(float)(Tau*(t/30.0%1.0));
         wind=(float)(((skySeconds%SkyPeriod+SkyPeriod)%SkyPeriod)/SkyPeriod);
+        UpdateSky(skySeconds);
         if(scaleX<.99999||scaleY<.99999){layer=4;Sprite("plate",0,0,15360,4320);}
         layer=1;Sprite("plate",0,0,15360,4320);
         layer=0;

@@ -1,1 +1,0 @@
-exec(open('work/living_master/holdout/locate.py').read().split('for i,(u,v) in enumerate')[0]);draw('wat-pole',(14520,2190,14750,2750),1);draw('wat-iris',(2010,2440,2775,2790),1);draw('post-col',(14540,1170,14717,1720),1);draw('wat-refsig',(11180,2210,11530,2735),1)

@@ -19,13 +19,16 @@ class StartupCheck {
     }
     static void Check(bool ok,string name){if(!ok)throw new Exception(name);Console.WriteLine("PASS "+name);}
     static void Run(string root) {
-        string exe=Path.Combine(root,"水边的电车 2.9","Mizube.exe");
+        string exe=Path.Combine(root,"水边的电车 3.1","Mizube.exe");
         Directory.CreateDirectory(Path.GetDirectoryName(exe));
         File.Copy(typeof(StartupCheck).Assembly.Location,exe);
         object unit=Fixture(root,exe);
         string lnk=Path.Combine(root,"启动 项",title);
         var app=typeof(Host).Assembly;
-        Check(app.GetName().Version.ToString()=="2.9.0.0","release version");
+        var manifest=new System.Xml.XmlDocument();
+        manifest.Load("app.manifest");
+        var identity=(System.Xml.XmlElement)manifest.GetElementsByTagName("assemblyIdentity")[0];
+        Check(app.GetName().Version.ToString()==identity.GetAttribute("version"),"release version matches manifest");
         Check(Read(unit)=="Missing","fresh profile");
         Check((bool)Call(unit,"ConfigureDefault")&&Read(unit)=="Current"&&File.Exists(lnk),"first successful setup, Unicode and spaces");
         DateTime stamp=File.GetLastWriteTimeUtc(lnk);

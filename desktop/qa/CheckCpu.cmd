@@ -1,0 +1,18 @@
+@echo off
+setlocal
+cd /d "%~dp0.."
+set "csc=%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+if not exist Mizube.exe exit /b 1
+if not exist Check.exe exit /b 1
+Check.exe test-time || exit /b 1
+"%csc%" /nologo /platform:x64 /codepage:65001 /out:Prefs31.exe qa\Prefs31.cs src\DesktopPreferences.cs || exit /b 1
+Prefs31.exe || exit /b 1
+for %%i in (cadence24assert DogCheck StartupCheck Quick27) do (
+    "%csc%" /nologo /platform:x64 /codepage:65001 /r:Mizube.exe /r:System.Drawing.dll /r:System.Windows.Forms.dll /out:%%i.exe qa\%%i.cs || exit /b 1
+    %%i.exe --headless || exit /b 1
+)
+"%csc%" /nologo /platform:x64 /codepage:65001 /out:HouseCheck.exe qa\HouseCheck.cs src\House.cs || exit /b 1
+HouseCheck.exe || exit /b 1
+"%csc%" /nologo /platform:x64 /codepage:65001 /out:SwimCheck.exe qa\t24verify.cs src\Aquatic.cs || exit /b 1
+SwimCheck.exe || exit /b 1
+exit /b 0

@@ -1,1 +1,0 @@
-exec(open('work/still_x4/rail_maps.py').read().split("tile('rail-map-a'")[0]);tile('rail-mast',10842,1620,90,130,3.5);tile('rail-gates',11106,1650,168,88,3.5);tile('rail-verge',11630,1640,260,100,3);tile('rail-road',11462,1650,390,105,2.4)

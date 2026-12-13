@@ -17,6 +17,7 @@ Texture2D atmosphere : register(t4);
 Texture2D highCloud : register(t5);
 Texture2D nearCloud : register(t6);
 Texture2D scuds : register(t7);
+Texture2D skyCache : register(t8);
 SamplerState linearClamp : register(s0);
 struct Interpolated { float4 pos : SV_Position; float2 uv : TEXCOORD0; float2 world : TEXCOORD1; };
 Interpolated Vertex(uint id:SV_VertexID) {
@@ -779,7 +780,29 @@ float4 shorePet(Interpolated i){
     return c*(1-mask);
 }
 
-float4 Pixel(Interpolated i):SV_Target {
+void ClipStage(Interpolated i) {
+    if(frame.w>.5)clip(min(i.world,float2(15360,4320)-i.world));
+}
+float4 PupPixel(Interpolated i):SV_Target {
+    ClipStage(i);
+    if(frame.z>27.5)return dogTail27((i.world-float2(2400,3110))/1.08)*frame.y;
+    if(frame.z>26.5)return dogNeck27((i.world-float2(2400,3110))/1.08)*frame.y;
+    if(frame.z>24.5 && frame.z<26.5) {
+        float2 dog=(i.world-float2(2400,3110))/1.08;
+        if(frame.z>25.5)return dogLeg27(dog)*frame.y;
+        return dogBack27(dog)*frame.y;
+    }
+    return pupPart(i.uv,frame.z,view.w)*frame.y;
+}
+float4 ShorePixel(Interpolated i):SV_Target {
+    ClipStage(i);
+    return shorePet(i);
+}
+float4 SwimPixel(Interpolated i):SV_Target {
+    ClipStage(i);
+    return turtleWater(i)*frame.y;
+}
+float4 SpritePixel(Interpolated i):SV_Target {
     const float2 size=float2(15360,4320);
     float2 uv=i.uv;
     if (frame.w>.5 && (frame.z<3.5 || frame.z>4.5)) {
@@ -794,15 +817,6 @@ float4 Pixel(Interpolated i):SV_Target {
         return lerp(a,b,saturate(view.w))*frame.y;
     }
     if(frame.z>22.5 && frame.z<23.5)return swallow25(i)*frame.y;
-    if(frame.z>27.5)return dogTail27((i.world-float2(2400,3110))/1.08)*frame.y;
-    if(frame.z>26.5)return dogNeck27((i.world-float2(2400,3110))/1.08)*frame.y;
-    if(frame.z>24.5 && frame.z<26.5) {
-        float2 dog=(i.world-float2(2400,3110))/1.08;
-        if(frame.z>25.5)return dogLeg27(dog)*frame.y;
-        return dogBack27(dog)*frame.y;
-    }
-    if(frame.z>23.5 && frame.z<24.5)return shorePet(i);
-    if(frame.z>15.5)return turtleWater(i)*frame.y;
     if(frame.z>11.5) {
         float4 c0=paint.Sample(linearClamp,uv);
         float4 c1=paint.Sample(linearClamp,uv+float2(crop.z,0));
@@ -810,7 +824,6 @@ float4 Pixel(Interpolated i):SV_Target {
         float4 c3=paint.Sample(linearClamp,uv+crop.zw);
         return lerp(lerp(c0,c1,view.w),lerp(c2,c3,view.w),frame.x)*frame.y;
     }
-    if(frame.z>5.5)return pupPart(uv,frame.z,view.w)*frame.y;
     if(frame.z>4.5) {
         // Re-key the sky showing between the original moving leaves, leaving their
         // alpha falloff in place to occlude the static twigs below them.
@@ -824,38 +837,6 @@ float4 Pixel(Interpolated i):SV_Target {
     }
     float2 wp=p/size;
     float3 weights=matte.SampleLevel(linearClamp,wp,view.z).rgb;
-    if(frame.z<1.5){
-        float3 col;
-        [branch] if(p.y<1152){
-            float4 land=skyline.SampleLevel(linearClamp,p/float2(15360,1152),view.z);
-            return float4(over(skyAt(.5*p,view.z),land),1);
-        }
-        [branch] if(weights.x>.002 && p.y>1920){
-            float3 w=ripple(p,frame.x);
-            float2 v=wp+w.xy*weights.x/size;
-            col=paint.SampleLevel(linearClamp,v,view.z).rgb;
-            [branch] if(p.y>2480 && p.y<3930){
-                float stripe=sin(.36*p.y-.0035*p.x+frame.x*3.0+.9*sin(p.x*.008-.081*p.y+frame.x*4.0));
-                float fine=sin(.94*p.y+.008*p.x+frame.x*5+.75*cos(.014*p.x-.11*p.y+frame.x));
-                float2 reflected=float2(.5*p.x,1888-.5*p.y)+w.xy*float2(.66,2.6);
-                reflected+=float2(4*stripe,18*stripe+9*fine);
-                float2 suv=reflected/float2(7680,576);
-                float occ=skyline.SampleLevel(linearClamp,suv,view.z+1.1).a;
-                float f=smoothstep(-8,120,reflected.y)*(1-smoothstep(486,575,reflected.y));
-                float3 glints=col-paint.SampleLevel(linearClamp,v,max(3.6,view.z+1)).rgb;
-                float3 sky=skyAt(reflected,view.z+1.28);
-                float3 tint=sky*float3(.66,.54,.35)+float3(.0,.277,.53);
-                col=lerp(col,tint+glints*.94,f*(1-occ)*weights.x*(.72+.095*stripe+.06*fine));
-            }
-            float crest=saturate((w.z-.48)*2.45);
-            float flicker=sin(.013*p.x+.09*p.y+3*frame.x)+sin(.006*p.x-.07*p.y+frame.x);
-            float light=.053*w.z+.125*crest*crest*saturate(flicker-.3);
-            col+=weights.x*light*float3(.59,.84,.95);
-        } else {
-            col=paint.SampleLevel(linearClamp,wp,view.z).rgb;
-        }
-        return float4(col,1);
-    }
     if(frame.z<2.5) return paint.Sample(linearClamp,uv)*(1-weights.y)*frame.y;
     if(frame.z<3.5){
         float3 delta=ripple(p,frame.x);
@@ -867,3 +848,51 @@ float4 Pixel(Interpolated i):SV_Target {
     float2 borderUV=(uv-.5)*float2(.73,.97)+.5;
     return float4(paint.SampleLevel(linearClamp,borderUV,6.2).rgb*float3(.30,.38,.42),1);
 }
+
+// Shared by the sky and water. The origin and phase match the painted stage.
+float4 SkyPixel(Interpolated i):SV_Target {
+    return float4(skyAt(i.uv*float2(7680,576),0),1);
+}
+float3 SceneSky(float2 p,float level,bool useCache){
+    if(useCache)return skyCache.SampleLevel(linearClamp,p/float2(7680,576),level).rgb;
+    return skyAt(p,level);
+}
+float4 Ground(Interpolated i,bool useCache){
+    ClipStage(i);
+    const float2 size=float2(15360,4320);
+    float2 p=i.world;
+    float2 wp=p/size;
+    float3 col;
+    [branch] if(p.y<1152){
+        float4 land=skyline.SampleLevel(linearClamp,p/float2(15360,1152),view.z);
+        return float4(over(SceneSky(.5*p,view.z,useCache),land),1);
+    }
+    float3 weights=matte.SampleLevel(linearClamp,wp,view.z).rgb;
+    [branch] if(weights.x>.002 && p.y>1920){
+        float3 w=ripple(p,frame.x);
+        float2 v=wp+w.xy*weights.x/size;
+        col=paint.SampleLevel(linearClamp,v,view.z).rgb;
+        [branch] if(p.y>2480 && p.y<3930){
+            float stripe=sin(.36*p.y-.0035*p.x+frame.x*3.0+.9*sin(p.x*.008-.081*p.y+frame.x*4.0));
+            float fine=sin(.94*p.y+.008*p.x+frame.x*5+.75*cos(.014*p.x-.11*p.y+frame.x));
+            float2 reflected=float2(.5*p.x,1888-.5*p.y)+w.xy*float2(.66,2.6);
+            reflected+=float2(4*stripe,18*stripe+9*fine);
+            float2 suv=reflected/float2(7680,576);
+            float occ=skyline.SampleLevel(linearClamp,suv,view.z+1.1).a;
+            float f=smoothstep(-8,120,reflected.y)*(1-smoothstep(486,575,reflected.y));
+            float3 glints=col-paint.SampleLevel(linearClamp,v,max(3.6,view.z+1)).rgb;
+            float3 sky=SceneSky(reflected,view.z+1.28,useCache);
+            float3 tint=sky*float3(.66,.54,.35)+float3(.0,.277,.53);
+            col=lerp(col,tint+glints*.94,f*(1-occ)*weights.x*(.72+.095*stripe+.06*fine));
+        }
+        float crest=saturate((w.z-.48)*2.45);
+        float flicker=sin(.013*p.x+.09*p.y+3*frame.x)+sin(.006*p.x-.07*p.y+frame.x);
+        float light=.053*w.z+.125*crest*crest*saturate(flicker-.3);
+        col+=weights.x*light*float3(.59,.84,.95);
+    } else {
+        col=paint.SampleLevel(linearClamp,wp,view.z).rgb;
+    }
+    return float4(col,1);
+}
+float4 BackgroundPixel(Interpolated i):SV_Target { return Ground(i,false); }
+float4 CachedPixel(Interpolated i):SV_Target { return Ground(i,true); }

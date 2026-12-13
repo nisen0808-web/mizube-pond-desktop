@@ -1,5 +1,6 @@
-/Mizube/
-/cache/
-/outputs/
+desktop/*.exe
+desktop/obj/
+desktop/qa/*.exe
+desktop/qa/*.png
 __pycache__/
 *.pyc
