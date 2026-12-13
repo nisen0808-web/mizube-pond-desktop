@@ -19,7 +19,7 @@ public static partial class Host
     static readonly string Key=@"Local\Mizube.FourTrains." + WindowsIdentity.GetCurrent().User.Value;
     static readonly string[] Trains={"海蓝电车","朱红电车","蓝白新干线","绯红新干线"};
     static readonly double[] Marks={9.1,81.1,153.45,227.45};
-    static readonly int[] Rates={0,60,120,144,240};
+    static readonly int[] Rates=DesktopPreferences.Rates;
     static readonly Color Paper=Color.FromArgb(246,248,242);
     static readonly Color Teal=Color.FromArgb(21,53,55);
     static readonly Color Mint=Color.FromArgb(160,234,213);
@@ -113,14 +113,7 @@ public static partial class Host
         return Math.Max(1/fps,sync/refresh);
     }
     static int TrainCap(double t,int cap) {
-        // Four trains at 75 s intervals. Ramp up before entry and leave the
-        // tail at full speed for 1.5 s before dropping through a 120 fps tier.
-        t=(t%300+300)%300;
-        double slot=t%75;
-        double gap=Math.Min(75-slot,slot-(t<150?16:6));
-        if(gap<=1.5)return cap;
-        int ceiling=gap<=3?120:60;
-        return cap==0?ceiling:Math.Min(cap,ceiling);
+        return Renderer.PlaybackCap(t,cap);
     }
     static Screen Display(string device) {
         if(!String.IsNullOrEmpty(device)) foreach(Screen s in Screen.AllScreens)
@@ -510,7 +503,7 @@ public static partial class Host
             var even=new ToolStripMenuItem("均匀帧间隔（按刷新率整数分频）",null,delegate{
                 evenCadence=!evenCadence;Remember();
             });
-            var quiet=new ToolStripMenuItem("列车间歇降至最多 60 帧",null,delegate{
+            var quiet=new ToolStripMenuItem("空闲时最多 60 帧（列车、甩头和起身除外）",null,delegate{
                 adaptive=!adaptive;Remember();
             });
             frameRate.DropDownItems.Add(even);
@@ -652,7 +645,7 @@ public static partial class Host
                 covered=win.WindowState==FormWindowState.Minimized;
                 if(clock.Now-attachedAt>10)tries=0;
                 Screen display=Screen.FromControl(win);
-                secondary=!display.Primary;refresh=RefreshRate(display);hz=(int)Math.Round(refresh);
+                target=display.DeviceName;secondary=!display.Primary;refresh=RefreshRate(display);hz=(int)Math.Round(refresh);
             } else {
                 Screen s=Display(preferred);
                 if(s==null || layer==null || !layer.desk.Contains(layer.Handle) || FindWindow("Progman",null)!=layer.desk.prog)
@@ -666,17 +659,14 @@ public static partial class Host
                 covered=Covered(layer.desk.iconRoot,s.WorkingArea);
                 if(clock.Now-attachedAt>10)tries=0;
             }
+            renderer.SetOutput(secondary?target:null);
         }
         double FramePeriod(double now,out int sync){
             int limit=DesktopPower.EffectiveCap(cap,power==null?0:power.Limit);
             if(!preview && adaptive)limit=TrainCap(position+Delta(now),limit);
             bool software=renderer!=null && renderer.Software;
-            double period=!preview && evenCadence ? Cadence(refresh,limit,software,out sync)
-                                                  : FixedCadence(refresh,limit,software,out sync);
-            // DwmFlush has no output selector. On another monitor use its own
-            // fractional period and the high-resolution waitable timer.
-            if(secondary)sync=0;
-            return period;
+            return evenCadence ? Cadence(refresh,limit,software,out sync)
+                               : FixedCadence(refresh,limit,software,out sync);
         }
         void Step() {
             double now=clock.Now;
@@ -741,6 +731,12 @@ public static partial class Host
                 var old=renderer;renderer=fresh;old.Dispose();
                 dirty=true;
             }
+            // Correct phase drift only after a real selected-output wait.
+            // Keep the timer as the floor when DXGI fails or returns early.
+            if(secondary && evenCadence && renderer.OutputSynced && !renderer.Occluded){
+                double wake=clock.Now;
+                if(Math.Abs(wake-next)<.30*period)next=wake;
+            }
             if(power!=null && renderer.Occluded){Suspend(true);nextProbe=clock.Now+.25;}
         }
         void Idle(object sender,EventArgs args) {
@@ -759,17 +755,22 @@ public static partial class Host
             finally{busy=false;}
         }
         Exception error;
+        void ApplyPreferences(DesktopPreferences prefs){
+            cap=prefs.Cap;evenCadence=prefs.EvenCadence;
+            if(preview)return;
+            adaptive=prefs.Adaptive;preferred=prefs.Monitor;
+            Renderer.Panorama=prefs.Panorama;
+            Renderer.EfficientGraphics|=prefs.EfficientGraphics;
+            Renderer.UseBc7|=prefs.LowMemory;
+        }
         public int Start() {
+            ApplyPreferences(DesktopPreferences.Load(DesktopPreferences.DefaultPath));
             power=new DesktopPower();
             if(preview) {
                 win=new Player(this); win.Show(); win.PerformLayout();
                 Load(win.surface.Handle,Math.Max(1,win.surface.Width),Math.Max(1,win.surface.Height));
                 Seek(5.0);
             }else{
-                var prefs=DesktopPreferences.Load(DesktopPreferences.DefaultPath,Rates);
-                Renderer.EfficientGraphics|=prefs.EfficientGraphics;Renderer.UseBc7|=prefs.LowMemory;
-                evenCadence=prefs.EvenCadence;adaptive=prefs.Adaptive;
-                preferred=prefs.Monitor; cap=prefs.Cap; Renderer.Panorama=prefs.Panorama;
                 BuildTray();
             }
             Application.Idle+=Idle;

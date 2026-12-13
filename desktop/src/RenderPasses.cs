@@ -9,7 +9,10 @@ public sealed unsafe partial class Renderer {
     IP ground,cached,skyProgram,pup,swim,shore,boundPixel;
     IP skyView,skyTarget;
     int skyTick=-1;
-    const int SkyWidth=7680,SkyHeight=576;
+    const int SkyHz=15;
+    int skyWidth,skyHeight,skyScreenWidth,skyScreenHeight;
+    bool skyPanorama;
+    float skyLeft,skySpan,skyLod;
     BindProgram setProgram;
     SetTargets setTargets;
     Viewport setViewport;
@@ -58,9 +61,27 @@ public sealed unsafe partial class Renderer {
         if((n>=6 && n<=11)||n>=25)return pup;
         return ps;
     }
-    void MakeSky(){
-        if(!efficient || Software)return;
-        Tex desc=new Tex{w=SkyWidth,h=SkyHeight,levels=0,array=1,fmt=87,samples=1,bind=40,misc=1};
+    // Cache the visible horizontal interval plus a guard band for water.
+    // In painting pixels ripple.x is bounded by 46, so the reflected offset
+    // is at most .66*46+4. Leave room for the low-resolution mip footprint.
+    void ConfigureSky(){
+        if(width==skyScreenWidth && height==skyScreenHeight && skyPanorama==Panorama)return;
+        skyScreenWidth=width;skyScreenHeight=height;skyPanorama=Panorama;
+        double zoom=Panorama?Math.Min(width/7680.0,height/2160.0):Math.Max(width/7680.0,height/2160.0);
+        double density=Math.Min(1,zoom);
+        int full=(int)Math.Ceiling(7680*density);
+        int margin=Math.Max(8,(int)Math.Ceiling(64*density));
+        int w=Math.Min(full,(int)Math.Ceiling(width*density/zoom-1e-8)+2*margin);
+        int h=(int)Math.Ceiling(576*density);
+        skySpan=w==full?7680:(float)(w/density);
+        skyLeft=(7680-skySpan)*.5f;
+        skyLod=Math.Max(0,lod);
+        skyTick=-1;
+        if(w==skyWidth && h==skyHeight && skyView!=Nil)return;
+        IP unbound=Nil;bind(context,8,1,&unbound);
+        Drop(ref skyView);Drop(ref skyTarget);
+        skyWidth=w;skyHeight=h;
+        Tex desc=new Tex{w=w,h=h,levels=0,array=1,fmt=87,samples=1,bind=40,misc=1};
         IP tex=Nil;
         try{
             Check(Method<Create>(device,5)(device,&desc,null,out tex),"Sky buffer");
@@ -79,18 +100,21 @@ public sealed unsafe partial class Renderer {
     // Cache the world-space sky, not the moving water. Key on scene time,
     // including seeks and wraps, rather than on number of rendered frames.
     void UpdateSky(double seconds){
+        if(!efficient || Software)return;
+        ConfigureSky();
         if(skyView==Nil)return;
         double local=(seconds%SkyPeriod+SkyPeriod)%SkyPeriod;
-        int tick=(int)Math.Floor(local*30+1e-7)%54000;
+        int tick=(int)Math.Floor(local*SkyHz+1e-7)%(int)(SkyPeriod*SkyHz);
         if(tick==skyTick)return;
         IP v=Nil;bind(context,8,1,&v);
-        Target(skyTarget,SkyWidth,SkyHeight);
+        Target(skyTarget,skyWidth,skyHeight);
         SelectPixel(skyProgram);
         float* p=stackalloc float[36];
         for(int i=0;i<36;i++)p[i]=0;
         p[2]=15360;p[3]=4320;
         p[6]=p[10]=p[11]=p[16]=p[17]=1;
-        p[19]=tick/54000f;
+        p[18]=skyLod;p[19]=(float)(tick/(SkyPeriod*SkyHz));
+        p[20]=skyLeft;p[21]=skySpan;
         update(context,constant,0,Nil,p,0,0);issue(context,4,0);
         Target(rt,width,height);
         makeMips(context,skyView);

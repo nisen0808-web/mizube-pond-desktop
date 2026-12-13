@@ -135,8 +135,24 @@ public sealed unsafe partial class Renderer {
             int ia=Math.Max(0,Math.Min(ka,(int)(((int)(v>>24)-lo)*fa+.5f)));
             int f=cw[ic],a=Lerp64(lo,da,aw[ia]);
             int rr=Lerp64(r,dr,f),gg=Lerp64(g,dg,f),bb=Lerp64(b,db,f);
+            // The blend state expects premultiplied colour. If the independent
+            // indices break RGB <= alpha, refit this texel using only legal pairs.
             if((v>>24)==0 && (a|rr|gg|bb)!=0)return;
-            int e=Cost(v,rr,gg,bb,a);
+            int e;
+            if(rr>a || gg>a || bb>a){
+                e=int.MaxValue;
+                for(int ci=0;ci<=kc;ci++){
+                    int cr=Lerp64(r,dr,cw[ci]),cg=Lerp64(g,dg,cw[ci]),cb=Lerp64(b,db,cw[ci]);
+                    int needed=Math.Max(cr,Math.Max(cg,cb));
+                    for(int ai=0;ai<=ka;ai++){
+                        int ca=Lerp64(lo,da,aw[ai]);
+                        if(ca<needed)continue;
+                        int cost=Cost(v,cr,cg,cb,ca);
+                        if(cost<e){e=cost;ic=ci;ia=ai;}
+                    }
+                }
+                if(e==int.MaxValue)return;
+            }else e=Cost(v,rr,gg,bb,a);
             error+=e;peak=Math.Max(peak,e);
             if(error+peak*3>=best)return;
             color=(color<<colorBits)|(uint)ic;

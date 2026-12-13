@@ -5,14 +5,13 @@ using System.Text;
 
 class Prefs31
 {
-    static readonly int[] Rates={0,60,120,144,240};
     static int checks;
     static void Require(bool ok,string what) {
         if(!ok)throw new InvalidOperationException(what);
         ++checks;
     }
     static void Defaulted(string path) {
-        var p=DesktopPreferences.Load(path,Rates);
+        var p=DesktopPreferences.Load(path);
         Require(p.Cap==120 && !p.Panorama && p.Monitor==null && p.EvenCadence &&
             !p.Adaptive && !p.EfficientGraphics && !p.LowMemory,"Expected defaults");
     }
@@ -30,29 +29,31 @@ class Prefs31
             Defaulted(path);
             File.WriteAllText(marker,"unchanged");
             File.WriteAllText(path,@"Mizube1|144|1|\\.\DISPLAY12|end",new UTF8Encoding(false));
-            var old=DesktopPreferences.Load(path,Rates);
+            var old=DesktopPreferences.Load(path);
             Require(old.Cap==144 && old.Panorama && old.Monitor==@"\\.\DISPLAY12" && old.EvenCadence &&
                 !old.Adaptive && !old.EfficientGraphics,"RC1 preference migration");
             File.WriteAllText(path,"Mizube2|60|0||011|end",new UTF8Encoding(false));
-            var draft=DesktopPreferences.Load(path,Rates);
+            var draft=DesktopPreferences.Load(path);
             Require(draft.Cap==60 && !draft.EvenCadence && draft.Adaptive && draft.EfficientGraphics && !draft.LowMemory,"older flags");
             for(int bits=0;bits<16;bits++){
                 p.LowMemory=(bits&8)!=0;
                 p.EvenCadence=(bits&1)!=0;p.Adaptive=(bits&2)!=0;p.EfficientGraphics=(bits&4)!=0;
                 Require(p.Save(path),"Save flags");
-                var cfg=DesktopPreferences.Load(path,Rates);
+                var cfg=DesktopPreferences.Load(path);
                 Require(cfg.EvenCadence==p.EvenCadence && cfg.Adaptive==p.Adaptive &&
                         cfg.EfficientGraphics==p.EfficientGraphics && cfg.LowMemory==p.LowMemory,"Restore flags");
             }
-            foreach(int cap in Rates)foreach(bool panorama in new[]{false,true})
+            foreach(int cap in DesktopPreferences.Rates)foreach(bool panorama in new[]{false,true})
             foreach(string monitor in new[]{null,"",@"\\.\DISPLAY1",@"\\.\DISPLAY12"}) {
                 p.Cap=cap;p.Panorama=panorama;p.Monitor=monitor;
                 Require(p.Save(path),"Replace");
-                var q=DesktopPreferences.Load(path,Rates);
+                var q=DesktopPreferences.Load(path);
                 Require(q.Cap==cap && q.Panorama==panorama &&
                     q.Monitor==(String.IsNullOrEmpty(monitor)?null:monitor),"Round trip");
             }
-            Require(DesktopPreferences.Load(path,new[]{60,120}).Cap==120,"Stale cap");
+            File.WriteAllText(path,"Mizube3|999|1||0111|end",new UTF8Encoding(false));
+            Defaulted(path);
+            Require(p.Save(path),"Restore test record after rejecting a stale rate");
             string prior=File.ReadAllText(path);
             using(var locked=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.None)) {
                 p.Cap=60;
@@ -80,7 +81,7 @@ class Prefs31
             }
             File.WriteAllBytes(path,new byte[]{0xff,0xfe,0xff}); Defaulted(path);
             p.Monitor=null;
-            Require(p.Save(path) && DesktopPreferences.Load(path,Rates).Cap==60,"Recovery");
+            Require(p.Save(path) && DesktopPreferences.Load(path).Cap==60,"Recovery");
             Require(File.ReadAllText(marker)=="unchanged","Touched login marker");
             Console.WriteLine("PASS Prefs31: {0} checks",checks);
         } finally {

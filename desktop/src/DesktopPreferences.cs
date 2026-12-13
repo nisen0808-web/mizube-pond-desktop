@@ -4,9 +4,13 @@ using System.IO;
 using System.Text;
 
 // Desktop choices only. A temporary power cap or fallback monitor must never
-// replace the user's selection. Preview windows do not load or save this file.
+// replace the user's selection. Preview reads only the pacing choices and never saves.
 internal sealed class DesktopPreferences
 {
+    // Keep the tray and both directions of persistence in lockstep.
+    internal static readonly int[] Rates={0,60,120,144,240};
+    static bool ValidCap(int value){return Array.IndexOf(Rates,value)>=0;}
+
     public int Cap=120;
     public bool Panorama;
     public string Monitor;
@@ -43,10 +47,10 @@ internal sealed class DesktopPreferences
         return true;
     }
 
-    public static DesktopPreferences Load(string path,int[] allowed) {
+    public static DesktopPreferences Load(string path) {
         var defaults=new DesktopPreferences();
         try {
-            if(!ValidPath(path) || allowed==null || !File.Exists(path) ||
+            if(!ValidPath(path) || !File.Exists(path) ||
                (File.GetAttributes(path)&FileAttributes.ReparsePoint)!=0)return defaults;
             string line;
             using(var stream=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read|FileShare.Delete)) {
@@ -63,7 +67,7 @@ internal sealed class DesktopPreferences
                 fields[4].Length!=flags || fields[4].Trim('0','1').Length!=0))return defaults;
             int cap;
             if(!Int32.TryParse(fields[1],NumberStyles.None,CultureInfo.InvariantCulture,out cap) ||
-               fields[1]!=cap.ToString(CultureInfo.InvariantCulture) || Array.IndexOf(allowed,cap)<0 ||
+               fields[1]!=cap.ToString(CultureInfo.InvariantCulture) || !ValidCap(cap) ||
                (fields[2]!="0" && fields[2]!="1") || !ValidMonitor(fields[3]))return defaults;
             return new DesktopPreferences{Cap=cap,Panorama=fields[2]=="1",
                 EvenCadence=legacy || fields[4][0]=='1',Adaptive=!legacy && fields[4][1]=='1',
@@ -74,8 +78,7 @@ internal sealed class DesktopPreferences
 
     public bool Save(string path) {
         try {
-            if(!ValidPath(path) || !ValidMonitor(Monitor) ||
-               (Cap!=0 && Cap!=60 && Cap!=120 && Cap!=144 && Cap!=240))return false;
+            if(!ValidPath(path) || !ValidMonitor(Monitor) || !ValidCap(Cap))return false;
             string folder=Path.GetDirectoryName(path);
             Directory.CreateDirectory(folder);
             string pending=Path.Combine(folder,"display-"+Guid.NewGuid().ToString("N")+".tmp");

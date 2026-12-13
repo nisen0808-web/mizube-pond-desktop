@@ -66,17 +66,24 @@ unsafe class Pacing30 {
             name,x.Length,sum/x.Length,x[x.Length/2],x[x.Length*95/100],x[x.Length*99/100],x[x.Length-1],threshold,late);
     }
     [STAThread] static int Main(string[] args) {
-        if(args.Length<1){Console.Error.WriteLine("Pacing30.exe <Mizube.exe> [start second=380] [seconds=24]");return 2;}
+        if(args.Length<1){Console.Error.WriteLine("Pacing30.exe <Mizube.exe> [start second=380] [seconds=24] [--efficient] [--bc7] [--screen width height fps]");return 2;}
         var a=Assembly.LoadFrom(args[0]);var r=a.GetType("Renderer");
         if(Array.IndexOf(args,"--efficient")>=0)r.GetField("EfficientGraphics").SetValue(null,true);
         if(Array.IndexOf(args,"--bc7")>=0)r.GetField("UseBc7").SetValue(null,true);
         var start=args.Length>1?double.Parse(args[1],System.Globalization.CultureInfo.InvariantCulture):380;
         int blockCount=args.Length>2?int.Parse(args[2]):24;
         if(blockCount<1 || blockCount>90)throw new ArgumentOutOfRangeException("seconds");
-        int n=120*blockCount;
-        using(var instance=(IDisposable)Activator.CreateInstance(r,IP.Zero,7680,2160)) {
+        int width=7680,height=2160,rate=120;
+        int index=Array.IndexOf(args,"--screen");
+        if(index>=0){
+            width=int.Parse(args[index+1]);height=int.Parse(args[index+2]);rate=int.Parse(args[index+3]);
+            if(width<1||width>16384||height<1||height>16384||rate<2||rate>360)
+                throw new ArgumentOutOfRangeException("screen");
+        }
+        int n=rate*blockCount;
+        using(var instance=(IDisposable)Activator.CreateInstance(r,IP.Zero,width,height)) {
             bool sw=(bool)r.GetProperty("Software").GetValue(instance,null);
-            Console.WriteLine("Mizube {0}, 7680x2160, 120Hz offscreen, hardware={1}, t=[{2},{3})",a.GetName().Version,!sw,start,start+blockCount);
+            Console.WriteLine("Mizube {0}, {4}x{5}, {6}Hz offscreen, hardware={1}, t=[{2},{3})",a.GetName().Version,!sw,start,start+blockCount,width,height,rate);
             if(sw)return 3;
             var binding=BindingFlags.Instance|BindingFlags.NonPublic;
             var context=(IP)r.GetField("context",binding).GetValue(instance);
@@ -97,15 +104,15 @@ unsafe class Pacing30 {
                 int hr0=DwmGetCompositionTimingInfo(IP.Zero,ref timing0);
                 long init=Stopwatch.GetTimestamp(),prev=init;
                 for(int i=0;i<n;++i) {
-                    Wait(timer,init+i*Stopwatch.Frequency/120L);
+                    Wait(timer,init+i*Stopwatch.Frequency/rate);
                     long t=Stopwatch.GetTimestamp();
                     if(i>0)wall[i-1]=(t-prev)*1000.0/Stopwatch.Frequency;
                     prev=t;
-                    if(i%120==0)begin(context,q[2*n+i/120]);
+                    if(i%rate==0)begin(context,q[2*n+i/rate]);
                     end(context,q[2*i]);
-                    draw(start+i/120.0,false);
+                    draw(start+i/(double)rate,false);
                     end(context,q[2*i+1]);
-                    if(i%120==119)end(context,q[2*n+i/120]);
+                    if(i%rate==rate-1)end(context,q[2*n+i/rate]);
                     flush(context);
                     cpu[i]=(Stopwatch.GetTimestamp()-t)*1000.0/Stopwatch.Frequency;
                 }
@@ -116,8 +123,8 @@ unsafe class Pacing30 {
                     Console.WriteLine("DWM global only: nominal={0}/{1}Hz, refreshDelta={2}, frameDelta={3}, vblankDelta={4:F3}ms",
                         timing1.numerator,timing1.denominator,timing1.refresh-timing0.refresh,timing1.frame-timing0.frame,(timing1.vblank-timing0.vblank)*1000.0/Stopwatch.Frequency);
                 else Console.WriteLine("DWM timing unavailable: {0:X8} {1:X8}",hr0,hr1);
-                Report("CPU draw+flush ms",cpu,1000.0/120);
-                Report("CPU draw interval ms",wall,12.5);
+                Report("CPU draw+flush ms",cpu,1000.0/rate);
+                Report("CPU draw interval ms",wall,1500.0/rate);
                 ulong last=0;ulong hz=0;
                 for(int j=0;j<blockCount;j++) {
                     Disjoint freq=new Disjoint();
@@ -126,7 +133,7 @@ unsafe class Pacing30 {
                         Console.Error.WriteLine("GPU timestamp clock disjoint at block "+j);return 4;
                     }
                     hz=freq.hz;
-                    for(int i=j*120;i<(j+1)*120;i++) {
+                    for(int i=j*rate;i<(j+1)*rate;i++) {
                         ulong a0=0,a1=0;
                         ReadBack(read,context,q[2*i],&a0,8);
                         ReadBack(read,context,q[2*i+1],&a1,8);
@@ -136,8 +143,8 @@ unsafe class Pacing30 {
                         last=a1;
                     }
                 }
-                Report("GPU draw ms",gpu,1000.0/120);
-                Report("GPU completion interval ms",gaps,12.5);
+                Report("GPU draw ms",gpu,1000.0/rate);
+                Report("GPU completion interval ms",gaps,1500.0/rate);
                 return 0;
             }finally{
                 foreach(var h in q) if(h!=IP.Zero)Marshal.Release(h);

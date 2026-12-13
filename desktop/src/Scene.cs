@@ -22,6 +22,10 @@ public sealed unsafe partial class Renderer {
         p[16]=layer==4?1:scaleX;p[17]=layer==4?1:scaleY;p[18]=lod;p[19]=layer>=6?dogValue:wind;
         p[20]=headTurn;p[21]=earDrag;
         for(int j=0;j<14;++j)p[22+j]=skeleton[j];
+        // The background and leaves do not use the character pose.
+        if(layer==1 || layer==5){
+            p[20]=skyLeft;p[21]=skyView==Nil?0:1/skySpan;p[22]=skyLod;
+        }
         update(context,constant,0,Nil,p,0,0);issue(context,4,0);
     }
     // Premultiplied sample interpolation, including the last column of each row.

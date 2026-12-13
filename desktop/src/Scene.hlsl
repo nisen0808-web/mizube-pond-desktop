@@ -802,6 +802,15 @@ float4 SwimPixel(Interpolated i):SV_Target {
     ClipStage(i);
     return turtleWater(i)*frame.y;
 }
+// pose.xyz on the ground and leaf passes holds the cached interval's
+// origin, inverse span and the source LOD already baked into its first mip.
+float3 SceneSky(float2 p,float level,bool useCache){
+    [branch] if(useCache){
+        float2 uv=float2((p.x-pose.x)*pose.y,p.y/576);
+        return skyCache.SampleLevel(linearClamp,uv,max(0,level-pose.z)).rgb;
+    }
+    return skyAt(p,level);
+}
 float4 SpritePixel(Interpolated i):SV_Target {
     const float2 size=float2(15360,4320);
     float2 uv=i.uv;
@@ -832,7 +841,7 @@ float4 SpritePixel(Interpolated i):SV_Target {
         float key=smoothstep(.43,.74,rgb.b)*(1-smoothstep(-.03,.115,max(rgb.r,rgb.g)-rgb.b));
         float h=p.x<1750?575:(p.x<5350?955:1110);
         key*=1-smoothstep(h-20,h+26,p.y);
-        leaf.rgb=lerp(leaf.rgb,skyAt(p*.5,view.z)*leaf.a,key);
+        leaf.rgb=lerp(leaf.rgb,SceneSky(p*.5,view.z,pose.y>0)*leaf.a,key);
         return leaf*frame.y;
     }
     float2 wp=p/size;
@@ -851,11 +860,8 @@ float4 SpritePixel(Interpolated i):SV_Target {
 
 // Shared by the sky and water. The origin and phase match the painted stage.
 float4 SkyPixel(Interpolated i):SV_Target {
-    return float4(skyAt(i.uv*float2(7680,576),0),1);
-}
-float3 SceneSky(float2 p,float level,bool useCache){
-    if(useCache)return skyCache.SampleLevel(linearClamp,p/float2(7680,576),level).rgb;
-    return skyAt(p,level);
+    float2 coordSky=float2(pose.x+i.uv.x*pose.y,i.uv.y*576);
+    return float4(skyAt(coordSky,view.z),1);
 }
 float4 Ground(Interpolated i,bool useCache){
     ClipStage(i);

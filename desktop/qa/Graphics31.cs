@@ -41,6 +41,7 @@ class Graphics31 {
             using(var fast=new Renderer(IntPtr.Zero,1024,288)){
                 Ensure(!fast.Software,"requires hardware");
                 Ensure((IntPtr)Get(original,"skyView")==IntPtr.Zero,"cache should be disabled");
+                fast.Draw(0,false);
                 Ensure((IntPtr)Get(fast,"skyView")!=IntPtr.Zero,"cache missing");
                 Ensure(((IDictionary)Get(fast,"croppedCells")).Count==6,"crop count");
                 int updates=0,last=-1;
@@ -50,12 +51,28 @@ class Graphics31 {
                     if(tick!=last)updates++;
                     last=tick;
                 }
-                Ensure(updates==30,"sky frequency");
-                fast.Draw(1799.999,false);Ensure((int)Get(fast,"skyTick")==53999,"end");
+                Ensure(updates==15,"sky frequency");
+                fast.Draw(1799.999,false);Ensure((int)Get(fast,"skyTick")==26999,"end");
                 fast.Draw(1800,false);Ensure((int)Get(fast,"skyTick")==0,"wrap");
-                fast.Draw(900,false);Ensure((int)Get(fast,"skyTick")==27000,"seek");
-                Console.WriteLine("PASS 30 sky updates per 120 frames, wrap and seek");
+                fast.Draw(900,false);Ensure((int)Get(fast,"skyTick")==13500,"seek");
+                Console.WriteLine("PASS 15 sky updates per 120 frames, wrap and seek");
                 Compare(original,fast,1920,540,new double[]{0,8.3,65.5,80.1,153.45,209.1,227.45,383.65,387.1,390,399,820,1230.5,1799.9});
+                foreach(int h in new[]{720,1080,1440,2160}){
+                    int w=h*16/9;
+                    fast.Resize(w,h);fast.Draw(1,false);
+                    int cols=(int)Get(fast,"skyWidth"),rows=(int)Get(fast,"skyHeight");
+                    double margin=3840-(float)Get(fast,"skyLeft")-1920;
+                    Console.WriteLine("Fill {0}x{1}: cache {2}x{3}, guard {4:F2}, samples/s {5}",w,h,cols,rows,margin,cols*rows*15);
+                    Ensure(margin>=60 && margin<=70 && cols<=w+130 && rows<=576,"crop or margin");
+                    Renderer.Panorama=true;
+                    fast.Draw(1,false);
+                    Ensure((float)Get(fast,"skyLeft")==0 && (float)Get(fast,"skySpan")==7680,"same-tick panorama");
+                    Renderer.Panorama=false;
+                    fast.Draw(1,false);
+                    Ensure((int)Get(fast,"skyWidth")==cols,"same-tick fill");
+                }
+                Compare(original,fast,1920,1080,new double[]{2.01,300.065,384.625,820});
+                Compare(original,fast,2560,1440,new double[]{7.425,384.625});
                 Compare(original,fast,3840,2160,new double[]{5,29.1,309.811,850.812});
                 Compare(original,fast,7680,2160,new double[]{8.333,153.45,384.625,388.327});
                 Renderer.Panorama=true;

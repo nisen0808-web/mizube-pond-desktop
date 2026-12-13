@@ -38,20 +38,51 @@ class Assertions {
             }
         }
         Console.WriteLine("PASS fractional paths and 168 adaptive boundaries");
+
+        // Compare against every animated pose, independently of the policy's
+        // window math. Check all three railway laps within the meadow cycle.
+        int shaking=0,rising=0;
+        for(int frame=0;frame<Renderer.MeadowPeriod*120;frame++){
+            double t=frame/120.0;
+            var p=Renderer.SchnauzerAt(t);
+            if(p.shake<=0 && p.transfer<=0 && p.fore<=0 && p.rear<=0)continue;
+            if(p.response==1)shaking++;else rising++;
+            if((int)train.Invoke(null,new object[]{t,240})!=240)
+                throw new Exception("Throttled active pose at "+t);
+        }
+        if(shaking==0 || rising==0)throw new Exception("Missing shake or rise");
+        foreach(double t in new[]{213d,393,682,827,393+900,827-900}){
+            foreach(int limit in new[]{0,30,60,120,144,240})
+                if((int)train.Invoke(null,new object[]{t,limit})!=limit)
+                    throw new Exception("Motion cap mismatch at "+t);
+        }
+        foreach(double t in new[]{97d,129,418,539,698,841})
+            if((int)train.Invoke(null,new object[]{t,240})!=60)
+                throw new Exception("Idle throttle at "+t);
+        Console.WriteLine("PASS motion caps, {0} head-shake and {1} active rise/settle poses",shaking,rising);
     }
-    static void RunnerRate(Type runner,bool preview,bool even,bool adaptive,double time,double wanted){
+    static void RunnerRate(Type runner,bool preview,bool even,bool adaptive,double time,double wanted,int cap=120){
         using(var run=(IDisposable)Activator.CreateInstance(runner,any,null,new object[]{preview,null,null},null)){
             runner.GetField("refresh",any).SetValue(run,144.0);
-            runner.GetField("adaptive",any).SetValue(run,adaptive);
-            runner.GetField("evenCadence",any).SetValue(run,even);
+            var type=typeof(Host).Assembly.GetType("DesktopPreferences");
+            var settings=Activator.CreateInstance(type,true);
+            type.GetField("Cap").SetValue(settings,cap);
+            type.GetField("EvenCadence").SetValue(settings,even);
+            type.GetField("Adaptive").SetValue(settings,adaptive);
+            runner.GetMethod("ApplyPreferences",any).Invoke(run,new object[]{settings});
+            if((int)runner.GetField("cap",any).GetValue(run)!=cap ||
+               (bool)runner.GetField("evenCadence",any).GetValue(run)!=even)
+                throw new Exception("Pacing preferences ignored");
             runner.GetField("position",any).SetValue(run,time);
             runner.GetField("paused",any).SetValue(run,true);
             var inputs=new object[]{0.0,0};
             double period=(double)runner.GetMethod("FramePeriod",any).Invoke(run,inputs);
             if(Math.Abs(1/period-wanted)>.001 || (int)inputs[1]==0)throw new Exception("Runner rate");
+            int primarySync=(int)inputs[1];
             runner.GetField("secondary",any).SetValue(run,true);
+            inputs[1]=0;
             double mixed=(double)runner.GetMethod("FramePeriod",any).Invoke(run,inputs);
-            if(period!=mixed || (int)inputs[1]!=0)throw new Exception("Secondary clock");
+            if(period!=mixed || (int)inputs[1]!=primarySync)throw new Exception("Secondary clock");
         }
     }
     [STAThread] static void Main(string[] args){
@@ -60,6 +91,9 @@ class Assertions {
         using(var run=(IDisposable)Activator.CreateInstance(runner,any,null,new object[]{true,null,null},null)){
             int cap=(int)runner.GetField("cap",any).GetValue(run);
             var choices=(int[])typeof(Host).GetField("Rates",stat).GetValue(null);
+            var preferences=typeof(Host).Assembly.GetType("DesktopPreferences");
+            if(!Object.ReferenceEquals(choices,preferences.GetField("Rates",stat).GetValue(null)))
+                throw new Exception("Different tray and preference rate choices");
             Console.WriteLine("cap={0} options={1}",cap,string.Join(",",choices));
             if(cap!=120||choices.Length!=((Array)runner.GetField("rateItems",any).GetValue(run)).Length) throw new Exception("tray");
         }
@@ -74,8 +108,13 @@ class Assertions {
         RunnerRate(runner,false,false,false,35,120);
         RunnerRate(runner,false,true,true,35,48);
         RunnerRate(runner,false,true,true,77,72);
-        RunnerRate(runner,true,true,true,35,120);
-        Console.WriteLine("PASS desktop / preview policy selection");
+        RunnerRate(runner,false,true,true,393,144,144);
+        RunnerRate(runner,false,true,true,827,144,144);
+        RunnerRate(runner,true,true,true,35,72);
+        RunnerRate(runner,true,false,true,35,120);
+        RunnerRate(runner,true,true,false,35,48,60);
+        RunnerRate(runner,true,true,false,35,144,0);
+        Console.WriteLine("PASS desktop / preview preferences and matching sync divisors for both outputs");
         if(args.Length>0 && args[0]=="--headless")return;
         double current=(double)typeof(Host).GetMethod("RefreshRate",stat).Invoke(null,new object[]{Screen.PrimaryScreen}); Console.WriteLine("current={0}",current);
         using(var panel=new Panel()){

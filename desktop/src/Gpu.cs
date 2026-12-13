@@ -73,7 +73,7 @@ public sealed unsafe partial class Renderer : IDisposable {
         // clock. The host already has an absolute timer for the requested cap.
         int rc=submit(chain,0,flags);
         Occluded=rc==StatusOccluded;
-        if(vsync!=0 && rc==0) {
+        if(vsync!=0 && rc==0 && !WaitForOutput(SyncInterval)) {
             for(int i=0;i<SyncInterval;i++) if(DwmFlush()!=0)break;
         }
         return rc;
@@ -116,7 +116,6 @@ public sealed unsafe partial class Renderer : IDisposable {
             int* rd=stackalloc int[10];for(int i=0;i<10;i++)rd[i]=0;rd[0]=3;rd[1]=1;rd[6]=1;
             Check(Method<State>(d,22)(d,rd,out raster),"Rasterizer");
             LoadTextures();
-            MakeSky();
             Method<BindProgram>(c,11)(c,vs,Nil,0);
             SelectPixel(ps);
             IP p=constant;
@@ -170,6 +169,7 @@ public sealed unsafe partial class Renderer : IDisposable {
     }
     public void Dispose(){
         if(context!=Nil)Method<Reset>(context,110)(context);
+        ReleaseOutput();
         ReleasePasses();
         foreach(var pair in textures)Marshal.Release(pair.Value);textures.Clear();
         Drop(ref readback);Drop(ref rt);Drop(ref screen);Drop(ref swap);

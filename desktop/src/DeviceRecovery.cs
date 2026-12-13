@@ -104,6 +104,7 @@ internal sealed class RendererChange {
             if(fresh.MatchesSettings){
                 fresh.AttachWindow(hwnd,width,height);
                 fresh.SyncInterval=original.SyncInterval;
+                fresh.SetOutput(original.SelectedOutput);
                 fresh.Draw(sample,sky,true);
                 if(!fresh.Occluded && fresh.DeviceHealthy){
                     due=now+Interval;

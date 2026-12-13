@@ -1,4 +1,4 @@
-﻿Mizube Desktop 3.1 RC2   /   可重建源码与纹理
+﻿Mizube Desktop 3.1 RC3   /   可重建源码与纹理
 
 本包为开发留档。运行成品只需 Mizube.exe。
 本包已包含全部渲染纹理，无需下载第一版或使用第三方开发工具即可重新编译。
@@ -14,11 +14,11 @@
 src 包含桌面图层管理、托盘、预览、云层与水面渲染、农人、蝴蝶、池畔生物、树叶与四列车时序代码。
 assets 保留 72 张原 PNG。Build.rsp 列出当前使用的 61 张及预编译着色器包 obj/Scene.shaders，Build.cmd 和 build.py 共用这份清单。应用为 x64，目标是 Windows 10 / 11 桌面。
 --host-test 用独立窗口模拟两种桌面结构，没有替换系统壁纸。
-窗口通过 Present(0) 提交画面。主屏配合 DwmFlush，副屏按 QueryDisplayConfig 中的刷新率分数和高精度定时器调度，读取失败时回退至 GDI。
+窗口通过 Present(0) 提交画面。主屏配合 DwmFlush，副屏按 GDI 设备名匹配 QueryDisplayConfig 的刷新率分数与 DXGI 输出。刷新率读取失败时使用 GDI。等待目标输出垂直消隐超时后，回退到高精度定时器，稍后自动重试。
 Panel27 和 Continuous29 统计的是窗口帧间隔，无法测量物理面板实际显示的帧数。
 运行前请先阅读 使用说明.txt。
 
-3.1 RC2 编译与验证
+3.1 RC3 编译与验证
 从解压后的源码目录依次执行
   Build.cmd
   Build.cmd test
@@ -29,15 +29,25 @@ Build.cmd 先编译 tools\ShaderBuild.cs，再由系统 d3dcompiler_47.dll 生�
 CheckCpu 覆盖 144000 步列车时序、偏好迁移、刷新率分频、间歇调度、动物与室内动作、快捷键和隔离目录内的登录快捷方式。GitHub Windows 构建从源码包解压后执行同样的命令。
 CheckGpu 需要支持 D3D11 和 BC7 的硬件，包含隐藏窗口、离屏时间戳、软件渲染回退和恢复测试。会在内存里同时持有多个渲染器，建议预留至少 3 GiB 可用显存。
 Power31 用真实通知窗口接收模拟会话和电源消息，模拟 Present 返回值。Recovery31 在测试窗口中重建桌面结构，测试设备保留、失效撤销、WARP 恢复和模式切换。
-Graphics31 检查 30 Hz 缓存、跳转和 1800 秒循环，在四种分辨率比较原画和高效模式。Atlas31 检查格子对齐与非透明像素。Bc7Test 比较压缩前后的 RGB 差异并报告含 mip 的理论字节数。
+Graphics31 检查 15 Hz 缓存、可见范围、同帧切换全景、跳转和 1800 秒循环，并比较多种分辨率下的原画和高效模式。Atlas31 检查格子对齐与非透明像素。Bc7Test 比较压缩前后的 RGB 差异并报告含 mip 的理论字节数。
 Continuous29 跳过 Runner.Start，统计隐藏窗口提交间隔。Pacing30 通过 D3D 时间戳记录离屏耗时，可在秒数后追加 --efficient 或 --bc7。不能从这些数据推断实际耗电、面板显示帧数或所有显卡的性能。
 实际锁屏、熄屏、笔记本供电、异刷新率多屏和驱动重启仍需在对应设备上验收。
+
+RC3 回归检查
+CheckCpu 还会执行 Bc7Alpha.exe，用独立解码器检查 BC7 模式 4 和 6。遍历六套角色图集、原版及裁剪版的完整 mip 链，若任一 RGB 分量超过透明度，或全透明像素变为非零，则失败。
+预览只读取上限与均匀帧间隔，不按空闲时段降帧。cadence24assert 还会逐帧扫描 900 秒动作周期，确认甩头与起卧抖毛不被降帧。
+执行 CheckGpu 后可单独指定显示器做 31 分钟时钟验证。先用不带参数的 OutputTimingTest.exe 查看当前设备名，再将下一行换成实际副屏名称。
+  OutputTimingTest.exe 1860 \\.\DISPLAY2 --draw
+这是离屏绘制和真实输出垂直消隐等待的组合。它不采集物理面板，不改变桌面。普通 Pacing30 只有 GPU 时间戳，不等待指定屏幕。
+下列命令可以比较分辨率和频率。第二行使用两版 EXE，各档跑 6 秒，按顺序比较 RC2 高效、RC3 原画和 RC3 高效。
+  Pacing30.exe Mizube.exe 380 6 --efficient --screen 1920 1080 60
+  qa\DeltaGpu.cmd "C:\Mizube-RC2\Mizube.exe" 6
 
 可选渲染模式
   Mizube.exe --preview
   Mizube.exe --preview --efficient
   Mizube.exe --preview --efficient --bc7
-也可以把 --preview 改为 --desktop 应用桌面。托盘的「高效模式」使用裁剪后的六套图集和 7680 × 576 天空缓存。缓存由天空与倒影复用，软件模式或分配失败时直接计算天空。
+也可以把 --preview 改为 --desktop 应用桌面。托盘的「高效模式」使用裁剪后的六套图集和 按可见范围生成的天空缓存。缓存由天空、倒影和树叶间隙复用，软件模式或分配失败时直接计算天空。
 「低显存模式」仅在支持的硬件上对 branch250、branch251、perch25、desk27type、house25down、house25east 做 BC7 mode 6 / 4 编码。压缩有损，不改磁盘原图。两种模式独立，默认均关闭。
 电池限帧、省电限帧和显示器暂时缺失不覆盖偏好。使用原生 WTS 会话和显示电源通知。DXGI 报告遮挡后，暂停绘制并隔约 250 ms 用 PRESENT_TEST 查看是否恢复。
 保留所有原素材。若要恢复历史贴图的嵌入，请在 Build.rsp 中显式添加。arings 为在用的水面涟漪。
