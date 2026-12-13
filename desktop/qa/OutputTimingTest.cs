@@ -1,5 +1,5 @@
 // Build with /platform:x64 /r:Mizube.exe /r:System.Windows.Forms.dll /r:System.Drawing.dll.
-// OutputTimingTest.exe [seconds per screen] [\\.\DISPLAY2] [--draw]
+// OutputTimingTest.exe [seconds per screen] [\\.\DISPLAY2] [--draw] [--present]
 // This tests the real target-output clock, including when forced on a primary.
 // Optional drawing is offscreen. No desktop changes or physical scan-out claims.
 using System;
@@ -13,6 +13,7 @@ using System.Windows.Forms;
 class OutputTimingTest {
     const BindingFlags Instance=BindingFlags.Instance|BindingFlags.NonPublic;
     delegate void Flush(IntPtr context);
+    [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
     static void Check(bool ok,string reason){if(!ok)throw new InvalidOperationException(reason);}
 
     // Substitute a delayed driver return on a private QA instance. A late
@@ -86,18 +87,51 @@ class OutputTimingTest {
         }finally{release();}
         Check(!wait(1) && !synced(),"post-release");
     }
+    // Exercise the production submit path on a private hidden swap chain.
+    // Some drivers report OCCLUDED for hidden HWNDs; never treat that as a wait.
+    static void PresentProbe(Screen screen){
+        var type=typeof(Renderer);
+        using(var panel=new Panel()){
+            panel.Size=screen.Bounds.Size;
+            using(var renderer=new Renderer(panel.Handle,panel.Width,panel.Height)){
+                type.GetMethod("SetOutput",Instance).Invoke(renderer,new object[]{screen.DeviceName});
+                var synced=(Func<bool>)Delegate.CreateDelegate(typeof(Func<bool>),renderer,type.GetProperty("OutputSynced",Instance).GetGetMethod(true));
+                var hidden=(Func<bool>)Delegate.CreateDelegate(typeof(Func<bool>),renderer,type.GetProperty("Occluded",Instance).GetGetMethod(true));
+                double hz=(double)typeof(Host).GetMethod("RefreshRate",BindingFlags.NonPublic|BindingFlags.Static).Invoke(null,new object[]{screen});
+                foreach(int divisor in new[]{1,2}){
+                    type.GetField("SyncInterval",Instance).SetValue(renderer,divisor);
+                    int n=(int)Math.Ceiling(2*hz/divisor);
+                    var watch=new Stopwatch();
+                    for(int i=-10;i<n;i++){
+                        if(i==0)watch.Start();
+                        renderer.Draw(380+(i+10)*divisor/hz,true);
+                        if(hidden()){Console.WriteLine("SKIP hidden swap chain reports OCCLUDED");return;}
+                        Check(synced(),"present did not wait on selected output");
+                    }
+                    double fps=n/watch.Elapsed.TotalSeconds;
+                    Console.WriteLine("Present(0) + output divisor {0} on {1}, frames={2} rate={3:F3} target={4:F3}",divisor,screen.DeviceName,n,fps,hz/divisor);
+                    Check(fps>hz*.75/divisor && fps<hz*1.25/divisor,"unexpected submission rate");
+                }
+            }
+        }
+    }
     [STAThread] static int Main(string[] args){
         CultureInfo.CurrentCulture=CultureInfo.InvariantCulture;
         try{
+            // Match Host.Run before reading Screen.Bounds. Unaware processes
+            // would render only 5120x1440 on a 7680x2160 panel at 150% scale.
+            try{SetThreadDpiAwarenessContext(new IntPtr(-4));}catch(EntryPointNotFoundException){}
             int seconds=args.Length==0?2:int.Parse(args[0]);
             if(seconds<1||seconds>7200)throw new ArgumentOutOfRangeException("seconds");
-            string name=args.Length>=2 && args[1]!="--draw"?args[1]:null;
+            string name=args.Length>=2 && !args[1].StartsWith("--")?args[1]:null;
             bool draw=Array.IndexOf(args,"--draw")>=0;
             int targets=0;
             foreach(var d in Screen.AllScreens){
                 if(name!=null && !String.Equals(name,d.DeviceName,StringComparison.OrdinalIgnoreCase))continue;
+                Console.WriteLine("Monitor {0}, bounds {1}x{2}",d.DeviceName,d.Bounds.Width,d.Bounds.Height);
                 using(var r=new Renderer(IntPtr.Zero,draw?d.Bounds.Width:4,draw?d.Bounds.Height:4))
                     Probe(r,d,seconds,draw);
+                if(Array.IndexOf(args,"--present")>=0)PresentProbe(d);
                 targets++;
             }
             Check(targets>0,"no matching display");

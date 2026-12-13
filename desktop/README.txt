@@ -37,11 +37,15 @@ RC3 回归检查
 CheckCpu 还会执行 Bc7Alpha.exe，用独立解码器检查 BC7 模式 4 和 6。遍历六套角色图集、原版及裁剪版的完整 mip 链，若任一 RGB 分量超过透明度，或全透明像素变为非零，则失败。
 预览只读取上限与均匀帧间隔，不按空闲时段降帧。cadence24assert 还会逐帧扫描 900 秒动作周期，确认甩头与起卧抖毛不被降帧。
 执行 CheckGpu 后可单独指定显示器做 31 分钟时钟验证。先用不带参数的 OutputTimingTest.exe 查看当前设备名，再将下一行换成实际副屏名称。
+  OutputTimingTest.exe 3 --draw --present
   OutputTimingTest.exe 1860 \\.\DISPLAY2 --draw
-这是离屏绘制和真实输出垂直消隐等待的组合。它不采集物理面板，不改变桌面。普通 Pacing30 只有 GPU 时间戳，不等待指定屏幕。
+--draw 组合离屏绘制和真实输出垂直消隐等待。--present 追加隐藏窗口的一分频与二分频提交测试。如果驱动对隐藏窗口报告遮挡，该部分显示为跳过。它不采集物理面板，不改变桌面。普通 Pacing30 只有 GPU 时间戳，不等待指定屏幕。
 下列命令可以比较分辨率和频率。第二行使用两版 EXE，各档跑 6 秒，按顺序比较 RC2 高效、RC3 原画和 RC3 高效。
   Pacing30.exe Mizube.exe 380 6 --efficient --screen 1920 1080 60
   qa\DeltaGpu.cmd "C:\Mizube-RC2\Mizube.exe" 6
+  Pacing30.exe Mizube.exe 380 24 --efficient --screen 7680 2160 120
+  python qa\CompareFrames.py "C:\Mizube-RC2\Check.exe"
+最后一行用 Python 3 比较两次 Build.cmd test 产生的程序，对三种分辨率各抽取 20 个时间点。OutputTimingTest 在读屏幕尺寸前启用与主程序相同的逐显示器 DPI 感知。
 
 可选渲染模式
   Mizube.exe --preview
