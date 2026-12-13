@@ -1,0 +1,763 @@
+// Windows 10 / 11, .NET Framework. All HWND and Direct3D work lives on one STA.
+using System;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Drawing;
+using System.Runtime.InteropServices;
+using System.Security.Principal;
+using System.Text;
+using System.Threading;
+using System.Windows.Forms;
+
+public static class Host
+{
+    const string Title = "水边的电车";
+    const int Layered=0x80000, NoRedirect=0x200000, Transparent=0x20, NoActivate=0x08000000;
+    const int Child=0x40000000, Disabled=0x08000000, WS_ClipChildren=0x02000000;
+    const uint NoActivation=0x10, NoChange=0x400, Show=0x40, Hide=0x80, KeepZ=4;
+    static readonly IntPtr Z=IntPtr.Zero;
+    static readonly string Key=@"Local\Mizube.FourTrains." + WindowsIdentity.GetCurrent().User.Value;
+    static readonly string[] Trains={"海蓝电车","朱红电车","蓝白新干线","绯红新干线"};
+    static readonly double[] Marks={9.1,81.1,153.45,227.45};
+    static readonly int[] Rates={0,60,120,144,240};
+    static readonly Color Paper=Color.FromArgb(246,248,242);
+    static readonly Color Teal=Color.FromArgb(21,53,55);
+    static readonly Color Mint=Color.FromArgb(160,234,213);
+    static Icon emblem;
+    [StructLayout(LayoutKind.Sequential)] struct RC {public int l,t,r,b;}
+    [StructLayout(LayoutKind.Sequential)] struct XY {public int x,y;}
+    [StructLayout(LayoutKind.Sequential)] struct MSG { public IntPtr hwnd; public uint msg; public IntPtr w,l; public uint time; public XY pt; public uint reserved; }
+    [StructLayout(LayoutKind.Explicit,Size=220)] struct Mode {
+        [FieldOffset(68)] public ushort size;
+        [FieldOffset(184)] public int rate;
+    }
+    // Packed DWM_TIMING_INFO. Only its leading refresh rational is needed.
+    [StructLayout(LayoutKind.Explicit,Size=292)] struct CompositionTiming {
+        [FieldOffset(0)] public uint size;
+        [FieldOffset(4)] public uint numerator;
+        [FieldOffset(8)] public uint denominator;
+    }
+    [DllImport("dwmapi.dll")] static extern int DwmGetCompositionTimingInfo(IntPtr hwnd,ref CompositionTiming timing);
+    delegate bool WindowEnum(IntPtr h, IntPtr data);
+    [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr ctx);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern IntPtr FindWindow(string c,string t);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern IntPtr FindWindowEx(IntPtr p,IntPtr after,string c,string t);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern bool EnumDisplaySettings(string device,int mode,ref Mode d);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr h,StringBuilder s,int len);
+    [DllImport("user32.dll")] static extern bool EnumWindows(WindowEnum cb,IntPtr data);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h,out uint pid);
+    [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr h,int dir);
+    [DllImport("user32.dll")] static extern IntPtr GetParent(IntPtr h);
+    [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] static extern bool IsWindow(IntPtr h);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
+    [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr h,int i);
+    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h,out RC r);
+    [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr h,out RC r);
+    [DllImport("user32.dll")] static extern int MapWindowPoints(IntPtr from,IntPtr to,ref XY pt,uint n);
+    [DllImport("user32.dll",SetLastError=true)] static extern bool SetWindowPos(IntPtr h,IntPtr insert,int x,int y,int w,int height,uint flags);
+    [DllImport("user32.dll",SetLastError=true)] static extern bool SetLayeredWindowAttributes(IntPtr h,uint color,byte alpha,uint flags);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern IntPtr SendMessageTimeout(IntPtr h,uint msg,IntPtr w,IntPtr l,uint flags,uint timeout,out IntPtr result);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern bool PeekMessage(out MSG msg,IntPtr h,uint min,uint max,uint remove);
+    [DllImport("user32.dll")] static extern uint MsgWaitForMultipleObjectsEx(uint count,IntPtr[] handles,uint ms,uint mask,uint flags);
+    [DllImport("kernel32.dll",CharSet=CharSet.Unicode)] static extern IntPtr CreateWaitableTimerEx(IntPtr attr,string name,uint flags,uint access);
+    [DllImport("kernel32.dll")] static extern bool SetWaitableTimer(IntPtr timer,ref long due,int period,IntPtr callback,IntPtr arg,bool resume);
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+
+    static uint Pid(IntPtr h) { uint p; GetWindowThreadProcessId(h,out p); return p; }
+    static string Class(IntPtr h) { var s=new StringBuilder(128); GetClassName(h,s,s.Capacity);return s.ToString(); }
+    static IntPtr ChildOf(IntPtr h,string cls) { return h==Z?Z:FindWindowEx(h,Z,cls,null); }
+    static bool Follows(IntPtr top,IntPtr below) {
+        if (top==Z || below==Z) return false;
+        for(int n=0;n<512;n++) {
+            top=GetWindow(top,2);
+            if(top==Z)return false;
+            if(top==below)return true;
+        }
+        return false;
+    }
+    static int Hz(string device) {
+        var m=new Mode{size=220};
+        return EnumDisplaySettings(device,-1,ref m) && m.rate>1 ? m.rate:60;
+    }
+    static double RefreshRate(Screen display) {
+        int mode=Hz(display.DeviceName);
+        // EnumDisplaySettings can round 119.88 Hz down to 119. The global
+        // compositor rational is only useful on a matching primary display.
+        if(display.Primary) {
+            var timing=new CompositionTiming{size=292};
+            if(DwmGetCompositionTimingInfo(Z,ref timing)==0 && timing.denominator>0) {
+                double rate=timing.numerator/(double)timing.denominator;
+                if(Math.Abs(rate-mode)<1.05)return rate;
+            }
+        }
+        return mode;
+    }
+    static double Cadence(double refresh,int cap,bool software,out int sync) {
+        int ceiling=software?30:(cap==0?240:cap);
+        double fps=Math.Min(refresh,ceiling);
+        // Wait for an integral number of compositor refreshes if possible.
+        // Fractional limits also use the high-resolution application deadline.
+        int divisor=(int)Math.Round(refresh/fps);
+        sync=divisor>=1 && divisor<=4 && Math.Abs(refresh-fps*divisor)<1.05 ? divisor:1;
+        return Math.Max(1/fps,sync/refresh);
+    }
+    static Screen Display(string device) {
+        if(!String.IsNullOrEmpty(device)) foreach(Screen s in Screen.AllScreens)
+            if(s.DeviceName==device) return s;
+        return Screen.PrimaryScreen;
+    }
+
+    // In raised mode Explorer paints to a separate WorkerW *child*. Regular
+    // WorkerW desktops instead have two top-level windows. Never fall back to
+    // a floating window or change the style/z-order of any Explorer window.
+    sealed class Desk {
+        public IntPtr prog, parent, icons, backing, iconRoot;
+        public bool Raised {get{return backing!=Z;}}
+        public bool Ready {
+            get {
+                if(!IsWindow(prog)||!IsWindow(parent)||!IsWindow(icons)|| !IsWindowVisible(parent))return false;
+                if(Raised) return GetParent(icons)==parent && GetParent(backing)==parent && Follows(icons,backing);
+                return GetParent(icons)==iconRoot && Follows(iconRoot,parent);
+            }
+        }
+        public bool Contains(IntPtr h) {
+            return h!=Z && IsWindow(h) && GetParent(h)==parent && Ready &&
+                (!Raised || (Follows(icons,h) && Follows(h,backing)));
+        }
+        public static Desk Locate(IntPtr prog) {
+            if(prog==Z)return null;
+            var owner=Pid(prog);
+            IntPtr icons=ChildOf(prog,"SHELLDLL_DefView");
+            IntPtr back=ChildOf(prog,"WorkerW");
+            if(icons!=Z && back!=Z && Pid(icons)==owner && Pid(back)==owner && Follows(icons,back))
+                return new Desk {prog=prog,parent=prog,icons=icons,backing=back,iconRoot=prog};
+            Desk result=null;
+            EnumWindows(delegate(IntPtr top,IntPtr unused) {
+                if(Pid(top)!=owner || (top!=prog && Class(top)!="WorkerW"))return true;
+                IntPtr view=ChildOf(top,"SHELLDLL_DefView");
+                if(view==Z || Pid(view)!=owner || (top==prog && (GetWindowLong(prog,-20)&NoRedirect)!=0)) return true;
+                for(IntPtr w=GetWindow(top,2);w!=Z;w=GetWindow(w,2)) {
+                    if(Pid(w)!=owner||Class(w)!="WorkerW"||!IsWindowVisible(w)||ChildOf(w,"SHELLDLL_DefView")!=Z)continue;
+                    RC r; if(!GetClientRect(w,out r) || r.r<64 || r.b<64)continue;
+                    result=new Desk{prog=prog,parent=w,iconRoot=top,icons=view};return false;
+                }
+                return true;
+            },Z);
+            return result;
+        }
+        public static void Request(IntPtr prog) {
+            IntPtr ignored;
+            SendMessageTimeout(prog,0x052C,new IntPtr(13),new IntPtr(1),2,1000,out ignored);
+        }
+        public static void Probe() {
+            foreach(Screen s in Screen.AllScreens)
+                Console.WriteLine("{0} {1} {2} Hz primary={3}",s.DeviceName,s.Bounds,Hz(s.DeviceName),s.Primary);
+            var p=FindWindow("Progman",null); var d=Locate(p);
+            Console.WriteLine("Progman={0:X} exStyle=0x{1:X} DefView={2:X} WorkerW={3:X}",p.ToInt64(),GetWindowLong(p,-20),
+                ChildOf(p,"SHELLDLL_DefView").ToInt64(),ChildOf(p,"WorkerW").ToInt64());
+            Console.WriteLine("Shell (read only) = "+(d==null?"not raised or unavailable":d.Raised?"raised":"classic"));
+        }
+    }
+
+    sealed class Surface : NativeWindow, IDisposable {
+        public readonly Desk desk;
+        public Rectangle bounds { get; private set; }
+        public Surface(Desk d,Rectangle b) {
+            if(d==null || !d.Ready)throw new InvalidOperationException("图标下方的桌面图层暂时不可用。");
+            desk=d;
+            var cp=new CreateParams {Parent=d.parent,Caption="Mizube • Four Trains",Width=b.Width,Height=b.Height,
+                Style=Child|Disabled|WS_ClipChildren, ExStyle=NoActivate|Transparent|(d.Raised?Layered:0)};
+            try {
+                CreateHandle(cp);
+                if(d.Raised && !SetLayeredWindowAttributes(Handle,0,255,2)) throw new Win32Exception();
+                Place(b,false);
+            } catch {Dispose();throw;}
+        }
+        public bool Aligned(Rectangle b) {
+            return bounds==b && desk.Contains(Handle) && AlignedAt(b);
+        }
+        public void Place(Rectangle b,bool show) {
+            XY o = new XY{x=b.Left,y=b.Top};
+            MapWindowPoints(Z,desk.parent,ref o,1);
+            RC rect;
+            if(!GetClientRect(desk.parent,out rect) || o.x< -1 || o.y< -1 ||
+                o.x+b.Width>rect.r+1 || o.y+b.Height>rect.b+1)
+                throw new InvalidOperationException("桌面图层尺寸与显示器不匹配。");
+            if(!SetWindowPos(Handle,desk.Raised?desk.icons:Z,o.x,o.y,b.Width,b.Height,NoActivation|NoChange|(show?Show:Hide)))
+                throw new Win32Exception();
+            if(!desk.Contains(Handle) || (show&&!AlignedAt(b))) throw new InvalidOperationException("无法确认桌面图标的位置。");
+            bounds=b;
+        }
+        bool AlignedAt(Rectangle b) {
+            RC r;
+            return IsWindowVisible(Handle) && GetWindowRect(Handle,out r) && Math.Abs(r.l-b.Left)<=1 &&
+                Math.Abs(r.t-b.Top)<=1 && Math.Abs(r.r-b.Right)<=1 && Math.Abs(r.b-b.Bottom)<=1;
+        }
+        protected override void WndProc(ref Message m) {
+            if(m.Msg==0x84) {m.Result=new IntPtr(-1);return;} // HTTRANSPARENT
+            if(m.Msg==0x14) {m.Result=new IntPtr(1);return;}
+            if(m.Msg==0x21) {m.Result=new IntPtr(3);return;}
+            base.WndProc(ref m);
+        }
+        public void Dispose() {
+            if(Handle!=Z&&IsWindow(Handle)) {
+                SetWindowPos(Handle,Z,0,0,0,0,NoActivation|KeepZ|Hide|3);
+                DestroyHandle();
+            }
+        }
+    }
+
+    sealed class Clock : IDisposable {
+        readonly Stopwatch watch=Stopwatch.StartNew();
+        readonly IntPtr timer;
+        readonly IntPtr[] handles;
+        public double Now {get{return watch.ElapsedTicks/(double)Stopwatch.Frequency;}}
+        public Clock() {
+            timer=CreateWaitableTimerEx(Z,null,2,0x1f0003);
+            if(timer==Z) timer=CreateWaitableTimerEx(Z,null,0,0x1f0003);
+            handles=new IntPtr[]{timer};
+        }
+        public void Wait(double seconds) {
+            if(seconds<=0)return;
+            long due=-(long)Math.Max(1,seconds*10000000.0);
+            bool set=timer!=Z && SetWaitableTimer(timer,ref due,0,Z,Z,false);
+            MsgWaitForMultipleObjectsEx(set?1u:0u,handles,(uint)Math.Ceiling(seconds*1000+1),0x04FF,4);
+        }
+        public void Dispose(){if(timer!=Z)CloseHandle(timer);}
+    }
+
+    sealed class View : Panel {
+        public View() {SetStyle(ControlStyles.Opaque|ControlStyles.AllPaintingInWmPaint,true);Dock=DockStyle.Fill;}
+        protected override void OnPaintBackground(PaintEventArgs e){}
+    }
+
+    sealed class Scrubber : Control {
+        readonly Runner runner;
+        int pointer=-1;
+        public Scrubber(Runner r) {
+            runner=r;
+            SetStyle(ControlStyles.UserPaint|ControlStyles.AllPaintingInWmPaint|ControlStyles.OptimizedDoubleBuffer,true);
+            Dock=DockStyle.Bottom;Cursor=Cursors.Hand;BackColor=Teal;
+            AccessibleName="五分钟循环进度";TabStop=false;
+        }
+        public void UpdateTime(double t) {
+            int x=(int)Math.Round((Width-1)*t/300.0);
+            if(x!=pointer){pointer=x;Invalidate();}
+        }
+        protected override void OnPaint(PaintEventArgs e) {
+            int line=Math.Max(2,Height/4),y=Height/2-line/2;
+            using(var track=new SolidBrush(Color.FromArgb(64,102,103)))
+            using(var full=new SolidBrush(Mint))
+            using(var point=new SolidBrush(Color.FromArgb(249,199,121))) {
+                e.Graphics.FillRectangle(track,0,y,Width,line);
+                e.Graphics.FillRectangle(full,0,y,Math.Max(0,pointer),line);
+                for(int i=1;i<4;++i)e.Graphics.FillRectangle(point,i*Width/4,y-2,2,line+4);
+                int d=Height-3;
+                e.Graphics.SmoothingMode=System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                e.Graphics.FillEllipse(full,pointer-d/2,1,d,d);
+            }
+        }
+        protected override void OnMouseDown(MouseEventArgs e) {
+            base.OnMouseDown(e);
+            if(e.Button==MouseButtons.Left){Capture=true;MoveTo(e.X);}
+        }
+        protected override void OnMouseMove(MouseEventArgs e) {
+            base.OnMouseMove(e);
+            if(Capture&&e.Button==MouseButtons.Left)MoveTo(e.X);
+        }
+        void MoveTo(int x){runner.Seek(Math.Max(0,Math.Min(299.999,x*300.0/Math.Max(1,Width-1))));}
+    }
+
+    sealed class Player : Form {
+        // The first five entries are reached with 5–9. Use the full meadow
+        // clock here: the third butterfly visit is in the next railway lap.
+        static readonly double[] SceneTimes={63.8,207.8,380.8,144,.5,32,93};
+        static readonly string[] SceneNames={"兔兔打哈欠","兔兔甩头","兔兔起身抖毛","小龟上岸","一家三口","小龟爬上草地","小龟回到水里"};
+        readonly ContextMenuStrip scenes=new ContextMenuStrip{ShowImageMargin=false};
+        public readonly View surface=new View();
+        readonly Label time=new Label();
+        readonly Scrubber progress;
+        readonly Button[] buttons=new Button[4];
+        readonly Button play;
+        readonly Runner run;
+        readonly Font normal;
+        int active=-2, stamp=-1;
+        bool wasPaused;
+        Button AddButton(FlowLayoutPanel line,string name,int width,Action click) {
+            var btn=new Button{FlatStyle=FlatStyle.Flat,BackColor=Color.FromArgb(39,75,76),ForeColor=Paper,
+                Text=name,Margin=new Padding(0,0,6,0),Size=new Size(width,32),TabStop=false,Cursor=Cursors.Hand};
+            btn.FlatAppearance.BorderSize=0;btn.FlatAppearance.MouseOverBackColor=Color.FromArgb(48,102,100);
+            btn.Click+=delegate{click();surface.Focus();};
+            line.Controls.Add(btn);return btn;
+        }
+        public Player(Runner owner) {
+            run=owner;
+            Text=Title+"   ·   预览     1–4 列车     5–7 兔兔     8 小龟     9 一家三口     右键选择场景";
+            Icon=emblem;
+            StartPosition=FormStartPosition.CenterScreen;
+            BackColor=Teal;
+            KeyPreview=true;
+            AutoScaleMode=AutoScaleMode.None;
+            int dpi;
+            using(Graphics g=CreateGraphics())dpi=(int)Math.Round(g.DpiX);
+            float scale=Math.Max(1,dpi/96f);
+            var desktop=Screen.PrimaryScreen.WorkingArea;
+            scale=Math.Min(scale,Math.Max(.8f,(desktop.Width-60)/820f));
+            normal=new Font("Microsoft YaHei UI",13*scale,FontStyle.Regular,GraphicsUnit.Pixel);
+            Font=normal;
+            scenes.Font=normal;
+            for(int i=0;i<SceneTimes.Length;i++) {
+                int scene=i;
+                if(i==5)scenes.Items.Add(new ToolStripSeparator());
+                var item=new ToolStripMenuItem(SceneNames[i],null,delegate{run.SeekScene(SceneTimes[scene]);});
+                item.ShortcutKeyDisplayString=i<5?(i+5).ToString():(i==5?"F8":"0");
+                scenes.Items.Add(item);
+            }
+            surface.ContextMenuStrip=scenes;
+            int w=Math.Min((int)(1450*scale),(int)(desktop.Width*.91));
+            var line=new FlowLayoutPanel{Dock=DockStyle.Bottom,Height=46,BackColor=Teal,
+                FlowDirection=FlowDirection.LeftToRight,WrapContents=false,Padding=new Padding(10,4,10,10)};
+            play=AddButton(line,"暂停",62,owner.Toggle);
+            for(int i=0;i<4;i++) {
+                int index=i;
+                buttons[i]=AddButton(line,(i+1)+"  "+Trains[i],104,delegate{owner.Seek(Marks[index]);});
+            }
+            time.Size=new Size(114,32);time.Margin=new Padding(0,0,6,0);
+            time.ForeColor=Mint;time.TextAlign=ContentAlignment.MiddleCenter;
+            line.Controls.Add(time);
+            var gap=new Label{Size=new Size(0,32),Margin=Padding.Empty,Padding=new Padding(0,0,20,0),ForeColor=Color.FromArgb(164,195,190),
+                TextAlign=ContentAlignment.MiddleRight,AutoEllipsis=true};
+            line.Controls.Add(gap);
+            var apply=AddButton(line,"设为桌面",102,delegate{
+                try {
+                    using(Process p=Process.Start(new ProcessStartInfo(Application.ExecutablePath){
+                        Arguments="--desktop",UseShellExecute=false,WorkingDirectory=AppDomain.CurrentDomain.BaseDirectory,
+                        CreateNoWindow=true,WindowStyle=ProcessWindowStyle.Hidden})) {}
+                    Close();
+                }catch(Exception ex){MessageBox.Show(this,ex.Message,Title);}
+            });
+            apply.BackColor=Color.FromArgb(249,199,121);apply.ForeColor=Teal;
+            apply.FlatAppearance.MouseOverBackColor=Color.FromArgb(255,216,153);
+            apply.Margin=Padding.Empty;
+            line.Scale(new SizeF(scale,scale));
+            line.SizeChanged+=delegate{
+                int free=line.ClientSize.Width-line.Padding.Horizontal;
+                foreach(Control c in line.Controls)if(c!=gap)free-=c.Width+c.Margin.Horizontal;
+                gap.Width=Math.Max(0,free);
+                gap.Text=free>=320*scale?"空格暂停    ← → 前后 5 秒    拖动进度条":"";
+            };
+            progress=new Scrubber(owner){Height=(int)(12*scale)};
+            MinimumSize=new Size((int)(786*scale),(int)(275*scale));
+            ClientSize=new Size(w,(int)Math.Round(w*9.0/32)+line.Height+progress.Height);
+            Controls.Add(surface); Controls.Add(progress); Controls.Add(line);
+            surface.MouseDoubleClick+=delegate{run.Toggle();};
+            surface.SizeChanged+=delegate{run.dirty=true;};
+            Resize+=delegate{run.dirty=true;};
+            FormClosed+=delegate{run.End();};
+        }
+        public void ShowTime(double t,bool paused) {
+            progress.UpdateTime(t);
+            int sec=(int)t,slot=sec/75;
+            if(t-slot*75>(slot<2?16:6))slot=-1;
+            if(sec!=stamp) {
+                stamp=sec;
+                time.Text=String.Format("{0:00}:{1:00} / 05:00",sec/60,sec%60);
+            }
+            if(paused!=wasPaused){play.Text=paused?"播放":"暂停";wasPaused=paused;}
+            if(slot!=active) {
+                active=slot;
+                for(int i=0;i<4;i++){
+                    buttons[i].BackColor=i==slot?Color.FromArgb(47,111,106):Color.FromArgb(39,75,76);
+                    buttons[i].ForeColor=i==slot?Mint:Paper;
+                }
+            }
+        }
+        protected override bool ProcessCmdKey(ref Message msg,Keys key) {
+            if(key==Keys.Space){run.Toggle();return true;}
+            if(key==Keys.Escape){Close();return true;}
+            if(key>=Keys.NumPad1&&key<=Keys.NumPad9)key=Keys.D1+((int)key-(int)Keys.NumPad1);
+            if(key>=Keys.D1&&key<=Keys.D4){run.Seek(Marks[(int)key-(int)Keys.D1]);return true;}
+            if(key>=Keys.D5&&key<=Keys.D9){run.SeekScene(SceneTimes[(int)key-(int)Keys.D5]);return true;}
+            if(key==Keys.D0||key==Keys.NumPad0){run.SeekScene(SceneTimes[6]);return true;}
+            if(key==Keys.F8){run.SeekScene(SceneTimes[5]);return true;}
+            if(key==Keys.Left||key==Keys.Right){run.SeekScene(key==Keys.Left?-5:5,true);return true;}
+            return base.ProcessCmdKey(ref msg,key);
+        }
+        protected override void Dispose(bool disposing) {
+            base.Dispose(disposing);
+            if(disposing){scenes.Dispose();if(normal!=null)normal.Dispose();}
+        }
+    }
+
+    static string RateName(int v) { return v==0?"自动（跟随刷新率）":v+" 帧/秒"; }
+    sealed class Runner : IDisposable {
+        readonly Clock clock=new Clock();
+        readonly bool preview;
+        public bool FromLogin;
+        bool startupChecked;
+        readonly EventWaitHandle stop,activate;
+        readonly ApplicationContext app=new ApplicationContext();
+        readonly ToolStripMenuItem[] rateItems=new ToolStripMenuItem[Rates.Length];
+        ToolStripMenuItem pause,monitor,frameRate;
+        NotifyIcon tray;
+        ContextMenuStrip menu;
+        Player win;
+        Surface layer;
+        Renderer renderer;
+        string target;
+        int hz=60,cap=120,width,height,tries;
+        double refresh=60,scheduledPeriod;
+        double next,poll,baseTime,position,skyPosition,retry,attachedAt;
+        IntPtr lastRequest;
+        bool paused,suspended,ending,busy;
+        public bool dirty=true;
+        public Runner(bool isPreview,EventWaitHandle stopEvent,EventWaitHandle openEvent) {
+            preview=isPreview;stop=stopEvent;activate=openEvent;
+        }
+        double Delta(double now){return paused||suspended?0:now-baseTime;}
+        public double Current {get{return (position+Delta(clock.Now))%300;}}
+        // Both clocks pause together. Seeking the railway never rewinds the weather.
+        void FreezeAt(double now) {
+            double dt=Delta(now);
+            position=(position+dt)%Renderer.MeadowPeriod;
+            skyPosition=(skyPosition+dt)%Renderer.SkyPeriod;
+            baseTime=now;
+        }
+        public void Toggle() {
+            FreezeAt(clock.Now); paused=!paused;dirty=true;
+            if(tray!=null) {
+                tray.Text=Title+(paused?"  ·  已暂停":"  ·  正在播放");
+                pause.Text=paused?"继续播放":"暂停";
+            }
+        }
+        public void Seek(double t) {
+            FreezeAt(clock.Now);position=Math.Floor(position/300)*300+(t%300+300)%300;dirty=true;
+        }
+        public void SeekScene(double t,bool relative=false) {
+            FreezeAt(clock.Now);
+            if(relative)t+=position;
+            position=(t%Renderer.MeadowPeriod+Renderer.MeadowPeriod)%Renderer.MeadowPeriod;
+            dirty=true;
+        }
+        public void End(){if(!ending){ending=true;app.ExitThread();}}
+        void ConfigureFirstRun() {
+            if(preview||FromLogin||startupChecked)return;
+            startupChecked=true;
+#if !TEST
+            try {
+                if(AutoLaunch.CurrentUser().ConfigureDefault())
+                    tray.ShowBalloonTip(3800,Title,"已开启登录后自动运行。可在托盘菜单中关闭。",ToolTipIcon.Info);
+            }catch(Exception ex){
+                tray.ShowBalloonTip(6000,Title,"动态桌面已启动，但未设置自动运行。"+ex.Message,ToolTipIcon.Warning);
+            }
+#endif
+        }
+        void BuildTray() {
+            menu=new ContextMenuStrip{ShowImageMargin=false,ShowCheckMargin=true};
+            var logo=new ToolStripMenuItem(Title+"   ·   兔兔"){Enabled=false};
+            menu.Items.Add(logo);menu.Items.Add(new ToolStripSeparator());
+            pause=new ToolStripMenuItem("暂停",null,delegate{Toggle();});
+            menu.Items.Add(pause);
+            var trains=new ToolStripMenuItem("切换列车");
+            for(int i=0;i<4;i++){
+                int n=i;
+                trains.DropDownItems.Add(Trains[n],null,delegate{Seek(Marks[n]);});
+            }
+            menu.Items.Add(trains);
+            frameRate=new ToolStripMenuItem("帧率上限");
+            for(int i=0;i<Rates.Length;i++){
+                int n=i;
+                rateItems[i]=new ToolStripMenuItem(RateName(Rates[i]),null,delegate{cap=Rates[n];dirty=true;});
+                frameRate.DropDownItems.Add(rateItems[i]);
+            }
+            menu.Items.Add(frameRate);
+            var picture=new ToolStripMenuItem("画面");
+            var fill=picture.DropDownItems.Add("铺满屏幕",null,delegate{Renderer.Panorama=false;dirty=true;}) as ToolStripMenuItem;
+            var whole=picture.DropDownItems.Add("显示全景",null,delegate{Renderer.Panorama=true;dirty=true;}) as ToolStripMenuItem;
+            menu.Items.Add(picture);
+            monitor=new ToolStripMenuItem("显示器");
+            menu.Items.Add(monitor);
+#if !TEST
+            var login=new ToolStripMenuItem("登录后自动运行");
+            login.Click+=delegate{
+                try{
+                    var launch=AutoLaunch.CurrentUser();
+                    launch.Set(launch.Read()!=AutoLaunch.State.Current);
+                    login.Checked=launch.Read()==AutoLaunch.State.Current;
+                }catch(Exception ex){
+                    MessageBox.Show("未能更改登录启动设置。\n"+ex.Message,Title,MessageBoxButtons.OK,MessageBoxIcon.Warning);
+                }
+            };
+            menu.Items.Add(login);
+#endif
+            menu.Opening+=delegate{
+#if !TEST
+                try{login.Checked=AutoLaunch.CurrentUser().Read()==AutoLaunch.State.Current;}
+                catch{login.Checked=false;}
+#endif
+                for(int i=0;i<Rates.Length;i++)rateItems[i].Checked=cap==Rates[i];
+                frameRate.Text=renderer!=null&&renderer.Software?"帧率上限（软件渲染，最高 30 帧）":"帧率上限（当前屏幕 "+hz+" Hz）";
+                fill.Checked=!Renderer.Panorama;whole.Checked=Renderer.Panorama;
+                while(monitor.DropDownItems.Count>0) {
+                    var first=monitor.DropDownItems[0];monitor.DropDownItems.RemoveAt(0);first.Dispose();
+                }
+                int n=1;
+                foreach(Screen s in Screen.AllScreens) {
+                    string device=s.DeviceName;
+                    var item=new ToolStripMenuItem(String.Format("屏幕 {0}   {1} × {2}{3}",n++,s.Bounds.Width,s.Bounds.Height,s.Primary?"   主屏":""));
+                    item.Checked=device==target;
+                    item.Click+=delegate{target=device; poll=0;dirty=true;};
+                    monitor.DropDownItems.Add(item);
+                }
+            };
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add("退出，恢复原桌面",null,delegate{End();});
+            tray=new NotifyIcon{Icon=emblem,Text=Title+"  ·  正在播放",ContextMenuStrip=menu,Visible=true};
+            tray.MouseClick+=delegate(object sender,MouseEventArgs e){if(e.Button==MouseButtons.Left)ShowMenu();};
+        }
+        void ShowMenu(){if(menu!=null&&!menu.Visible)menu.Show(Cursor.Position);}
+        void Release() {
+            if(renderer!=null) {
+                var r=renderer; renderer=null;
+                try{r.Dispose();}finally{width=height=0;}
+            }
+            if(layer!=null){layer.Dispose();layer=null;}
+        }
+        void Load(IntPtr hwnd,int w,int h) {
+            renderer=new Renderer(hwnd,w,h);
+            width=w;height=h;dirty=true;next=0;
+        }
+        void BeginDesk() {
+            var prog=FindWindow("Progman",null);
+            if(prog==Z)throw new InvalidOperationException("没有找到 Windows 资源管理器桌面。");
+            var desk=Desk.Locate(prog);
+            if((desk==null || !desk.Ready) && (lastRequest!=prog||tries==7)) {
+                Desk.Request(prog);lastRequest=prog;desk=Desk.Locate(prog);
+            }
+            var s=Display(target);
+            if(s==null) throw new InvalidOperationException("找不到显示器。");
+            target=s.DeviceName;refresh=RefreshRate(s);hz=(int)Math.Round(refresh);
+            layer=new Surface(desk,s.Bounds);
+            Load(layer.Handle,s.Bounds.Width,s.Bounds.Height);
+            layer.Place(s.Bounds,true);
+            attachedAt=clock.Now;
+            dirty=true;
+            ConfigureFirstRun();
+        }
+        void Recover(Exception e) {
+            Release();
+            // Explorer may still be constructing the desktop at logon.
+            // Keep pumping messages during the wait, including Stop requests.
+            if(++tries>(FromLogin?46:14))throw new InvalidOperationException("动态桌面未能启动，原壁纸保持不变。\n请确认资源管理器正常运行，并从已解压的文件夹打开程序。\n\n"+e.Message,e);
+            retry=clock.Now+(FromLogin?2.0:tries<=3?.28:1.0);
+        }
+        bool Covered(Rectangle b) {
+            var fg=GetForegroundWindow();
+            if(fg==Z||fg==layer.desk.prog||fg==layer.desk.parent||fg==layer.desk.iconRoot||IsIconic(fg)||!IsWindowVisible(fg))return false;
+            RC r;
+            return GetWindowRect(fg,out r) && r.l<=b.Left && r.t<=b.Top && r.r>=b.Right && r.b>=b.Bottom;
+        }
+        void Survey() {
+            bool sleep;
+            if(preview) {
+                sleep=win.WindowState==FormWindowState.Minimized;
+                refresh=RefreshRate(Screen.FromControl(win));hz=(int)Math.Round(refresh);
+            } else {
+                Screen s=Display(target);
+                if(s==null || layer==null || !layer.desk.Contains(layer.Handle) || FindWindow("Progman",null)!=layer.desk.prog)
+                    throw new InvalidOperationException("资源管理器正在重建桌面图层。");
+                refresh=RefreshRate(s);hz=(int)Math.Round(refresh);
+                if(target!=s.DeviceName || !layer.Aligned(s.Bounds)) {
+                    target=s.DeviceName;
+                    layer.Place(s.Bounds,true);
+                    dirty=true;
+                }
+                sleep=Covered(s.Bounds);
+                if(clock.Now-attachedAt>10)tries=0;
+            }
+            if(sleep!=suspended) {
+                FreezeAt(clock.Now); suspended=sleep;dirty=true;
+            }
+        }
+        void Step() {
+            double now=clock.Now;
+            if(!preview) {
+                if(stop.WaitOne(0)){End();return;}
+                if(activate.WaitOne(0))ShowMenu();
+                if(renderer==null) {
+                    if(now<retry){clock.Wait(Math.Min(.10,retry-now));return;}
+                    BeginDesk(); poll=0;
+                }
+            }
+            if(now>=poll){Survey();poll=clock.Now+.8;}
+            if(suspended || (paused&&!dirty)){clock.Wait(.10);return;}
+            var size=preview?win.surface.ClientSize:layer.bounds.Size;
+            if(size.Width<1 || size.Height<1){clock.Wait(.05);return;}
+            if(size.Width!=width || size.Height!=height) {
+                renderer.Resize(size.Width,size.Height);
+                width=size.Width;height=size.Height; dirty=true;
+            }
+            int sync;
+            double period=Cadence(refresh,cap,renderer.Software,out sync);
+            renderer.SyncInterval=sync;
+            now=clock.Now;
+            // Absolute deadlines: Present may have already waited for the next
+            // refresh. Only sleep for remaining time when the queue runs ahead.
+            if(dirty || Math.Abs(scheduledPeriod-period)>.00005 || now-next>.65*period) next=now;
+            scheduledPeriod=period;
+            double remaining=next-now;
+            if(remaining>Math.Min(.001,period*.12)) {clock.Wait(Math.Min(.10,remaining-.00015));return;}
+            // Sample animation on this deadline, avoiding timer-wakeup jitter.
+            double dt=Delta(next);
+            double sample=(position+dt)%Renderer.MeadowPeriod;
+            if(preview)win.ShowTime(sample%300,paused);
+            dirty=false;next+=period;
+            renderer.Draw(sample,skyPosition+dt,true);
+        }
+        void Idle(object sender,EventArgs args) {
+            if(busy||ending)return;
+            busy=true;
+            try{
+                MSG msg;
+                while(!ending&&!PeekMessage(out msg,Z,0,0,0)) {
+                    try {Step();}
+                    catch(Exception e) {
+                        if(preview)throw;
+                        Recover(e);
+                    }
+                }
+            }catch(Exception ex){error=ex;End();}
+            finally{busy=false;}
+        }
+        Exception error;
+        public int Start() {
+            if(preview) {
+                win=new Player(this); win.Show(); win.PerformLayout();
+                Load(win.surface.Handle,Math.Max(1,win.surface.Width),Math.Max(1,win.surface.Height));
+                Seek(5.0);
+            }else{
+                BuildTray();
+                try{BeginDesk();}catch(Exception e){Recover(e);}
+                Seek(0);
+            }
+            Application.Idle+=Idle;
+            try{Application.Run(app);}finally{Application.Idle-=Idle;}
+            if(error!=null)throw error;
+            return 0;
+        }
+        public void Dispose(){
+            ending=true;
+            if(tray!=null){tray.Visible=false;tray.Dispose();}
+            if(menu!=null)menu.Dispose();
+            Release();
+            if(win!=null)win.Dispose();
+            app.Dispose();clock.Dispose();
+        }
+    }
+
+    // A synthetic, non-interactive sibling tree exercises both shell layouts
+    // without sending anything to Explorer or changing the actual wallpaper.
+    sealed class MockWindow : NativeWindow,IDisposable {
+        public MockWindow(IntPtr owner,bool layered) {
+            bool top=owner==Z;
+            CreateHandle(new CreateParams{Parent=owner,Style=(top?unchecked((int)0x80000000):Child)|Disabled,
+                ExStyle=NoActivate|0x80|(layered?Layered:0),X=top?-26000:0,Y=top?-26000:0,Width=1024,Height=420});
+            if(layered && !SetLayeredWindowAttributes(Handle,0,255,2))throw new Win32Exception();
+            if(!SetWindowPos(Handle,Z,0,0,0,0,Show|NoActivation|3))throw new Win32Exception();
+        }
+        public void Dispose(){if(Handle!=Z)DestroyHandle();}
+    }
+    static int HostTest() {
+        foreach(bool raised in new[]{false,true}) {
+            using(var root=new MockWindow(Z,false))
+            using(var backing=new MockWindow(raised?root.Handle:Z,false))
+            using(var view=new MockWindow(root.Handle,raised)){
+                if(!raised&&!SetWindowPos(backing.Handle,root.Handle,0,0,0,0,NoActivation|3))throw new Win32Exception();
+                var d=new Desk{prog=root.Handle,icons=view.Handle,iconRoot=root.Handle,
+                    parent=raised?root.Handle:backing.Handle,backing=raised?backing.Handle:Z};
+                RC pos; GetWindowRect(d.parent,out pos);
+                var b=new Rectangle(pos.l+42,pos.t+20,768,216);
+                using(var s=new Surface(d,b)) {
+                    using(var r=new Renderer(s.Handle,b.Width,b.Height)) {
+                        s.Place(b,true);
+                        if(!s.Aligned(b))throw new InvalidOperationException("test: placement");
+                        r.Draw(9.1,false);
+                        var next=new Rectangle(b.Left+1,b.Top+5,640,180);
+                        s.Place(next,true); r.Resize(next.Width,next.Height);
+                        r.Draw(153.45,false);
+                        if(!s.Aligned(next))throw new InvalidOperationException("test: resize");
+                        if((GetWindowLong(s.Handle,-20)&(NoActivate|Transparent))!=(NoActivate|Transparent))
+                            throw new InvalidOperationException("test: mouse passthrough");
+                    }
+                    view.Dispose();
+                    if(d.Contains(s.Handle))throw new InvalidOperationException("test: shell loss");
+                }
+                using(var replacement=new MockWindow(root.Handle,raised)) {
+                    d.icons=replacement.Handle;
+                    using(var s=new Surface(d,b)){
+                        s.Place(b,true);
+                        if(!s.Aligned(b))throw new InvalidOperationException("test: reattach");
+                    }
+                }
+                Console.WriteLine("{0} simulated: child, stacking, input styles, draw, resize, loss & reattach OK",raised?"raised":"classic");
+            }
+        }
+        return 0;
+    }
+    static bool Signal(string suffix) {
+        try{using(var e=EventWaitHandle.OpenExisting(Key+suffix))return e.Set();}
+        catch(WaitHandleCannotBeOpenedException){return false;}
+    }
+    static int Stop() {
+        if(!Signal(".stop"))return 0;
+        for(int i=0;i<80;i++) {
+            try{using(var ev=EventWaitHandle.OpenExisting(Key+".stop")){}}
+            catch(WaitHandleCannotBeOpenedException){return 0;}
+            Thread.Sleep(100);
+        }
+        Console.Error.WriteLine("等待桌面退出超时。");
+        return 1;
+    }
+    public static int Run(string[] args) {
+        string mode=args.Length>0?args[0].ToLowerInvariant():"--desktop";
+        try{
+            if(mode=="--exit")return Stop();
+#if !TEST
+            if(mode=="--enable-startup"||mode=="--disable-startup"){
+                bool on=mode=="--enable-startup";
+                AutoLaunch.CurrentUser().Set(on);
+                MessageBox.Show(on?"已开启登录后自动运行。":"已关闭登录后自动运行。",Title,
+                                MessageBoxButtons.OK,MessageBoxIcon.Information);
+                return 0;
+            }
+#endif
+            try{SetThreadDpiAwarenessContext(new IntPtr(-4));}catch(EntryPointNotFoundException){}
+            if(mode=="--probe"){Desk.Probe();return 0;}
+            if(mode=="--host-test")return HostTest();
+            bool login=mode==AutoLaunch.Argument;
+            if(mode!="--preview"&&mode!="--desktop"&&mode!="--apply"&&!login)return 2;
+            Application.EnableVisualStyles();
+            Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
+            emblem=Icon.ExtractAssociatedIcon(Application.ExecutablePath)??SystemIcons.Application;
+            Renderer.Panorama=mode=="--preview";
+            if(mode=="--preview"){
+                using(var player=new Runner(true,null,null))return player.Start();
+            }
+            bool first;
+            using(var stop=new EventWaitHandle(false,EventResetMode.ManualReset,Key+".stop",out first)) {
+                if(!first){if(!login)Signal(".menu");return 0;}
+                using(var menu=new EventWaitHandle(false,EventResetMode.AutoReset,Key+".menu"))
+                using(var host=new Runner(false,stop,menu)){
+                    host.FromLogin=login;
+                    return host.Start();
+                }
+            }
+        }catch(Exception e){
+            if(mode=="--host-test"||mode=="--probe"||mode=="--exit"||mode==AutoLaunch.Argument)Console.Error.WriteLine(e.ToString());
+            else MessageBox.Show(e.Message,Title,MessageBoxButtons.OK,MessageBoxIcon.Error);
+            return 1;
+        }finally{if(emblem!=null && !Object.ReferenceEquals(emblem,SystemIcons.Application))emblem.Dispose();}
+    }
+}

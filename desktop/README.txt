@@ -1,0 +1,112 @@
+﻿Mizube Desktop 3.0   /   可重建源码与纹理
+
+本包为开发留档。运行成品只需 Mizube.exe。
+本包已包含全部渲染纹理，无需下载第一版或使用第三方开发工具即可重新编译。
+
+在 Windows x64 下双击 Build.cmd，以系统的 C# 编译器生成 Mizube.exe。
+在命令提示符执行 Build.cmd test 可生成 Check.exe，以下测试不会应用桌面。
+  Check.exe test-time
+  Check.exe test-loops 1024 288
+  Check.exe test-window 1920 540
+  Check.exe --host-test
+  Check.exe test-final 7680 2160 0 4.9 6.4 7 9.1 21.3 65.2 66.65 81.1 153.45 209.1 227.45 300 382.1 1800
+
+src 包含桌面图层管理、托盘、预览、云层与水面渲染、农人、蝴蝶、池畔生物、树叶与四列车时序代码。
+assets 中的 72 项纹理和 Scene.hlsl 会编入程序。应用为 x64，目标是 Windows 10 / 11 桌面。
+--host-test 用独立窗口模拟两种桌面结构，没有替换系统壁纸。
+窗口通过 Present(0) 提交画面并用 DwmFlush 等待桌面合成器，主循环按高精度时钟限速。
+Panel27 和 Continuous29 统计的是窗口帧间隔，无法测量物理面板实际显示的帧数。
+运行前请先阅读 使用说明.txt。
+
+当前用户登录
+AutoLaunch.cs 使用 Windows Shell 的快捷方式接口。首次成功挂载后为当前用户创建 Mizube Desktop.lnk，参数 --login。
+在本地应用数据目录的 Mizube Desktop 文件夹中保留 login-configured.v1，用来记住已做过选择。
+用户删除快捷方式后，手动运行也不会重新启用。托盘选项或 --enable-startup 可显式重新打开。
+可用以下命令在 qa 测试目录检查快捷方式的创建、移动、冲突、禁用、重复登录等行为。
+  "%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /platform:x64 /codepage:65001 /r:Mizube.exe /r:System.Windows.Forms.dll /out:StartupCheck.exe qa\StartupCheck.cs
+  StartupCheck.exe
+
+导出兔兔抬头看向镜头的同一帧
+  Check.exe test-native 7680 2160 384.625
+  Check.exe test-wide 15360 4320 384.625
+两张 PNG 默认输出到 qa 目录。第二张直接由同一场景渲染，底图纹理仍为 7680 × 2160，眼睛和毛发在大尺寸下使用更高精度的纹理采样。
+
+场景坐标
+舞台逻辑尺寸为 15360 × 4320，主画面纹理为 7680 × 2160。
+富士山顶在主画面约 (4280, 137)，朝左的山坡受光。山体纹理见 assets/fuji.png，轮廓及远景着色见 Scene.hlsl。
+天空的三条循环纹理分别在 1800 秒中向右走 2870、5060、3750 个主画面像素。
+水面反射由同一着色器同步采样。三位农人每人 256 个姿态，四种蝶翼各 13 个朝向、17 个翅态。
+兔兔的身体和表情原画在 assets/dog.png 中。Schnauzer.cs 和 Butterflies.cs 共享蝴蝶着陆时刻及耳缘位置。
+访客时钟以 900 秒为一轮，第 65、209、382、515、677、818 秒各有一次落耳。预览的列车时间条仍为五分钟。
+三次依序为打哈欠、摇头、起身抖毛，Stand.cs 计算四腿关节与支撑点，尾巴和耳朵分开计算。
+3.0 对第三次苏醒的肩胛、髋关节、脚掌和尾巴分开计时。胸腹沿脊柱使用不同的椭圆截面。
+前后肢用连续变化的关节和体积轮廓收拢。躯干和四肢各自保持遮挡，胸毛和原画交接只调整着色。耳根和眼睑共用局部坐标。
+按绝对时间采样，肩胛与后胯错时伸展、收起。抖毛时四爪的支撑点在地面上固定。
+体型参考 AKC Miniature Schnauzer 品种标准，采用斜侧视角的美术表现。
+https://images.akc.org/pdf/breeds/standards/MiniatureSchnauzer.pdf
+小龟在 Aquatic.cs 中沿 150 秒闭合路径运动，Scene.hlsl 实时投影四肢和甲壳，区分岸上、浅水和潜泳。
+二楼打字用 1295 个姿态和一帧重复端点插值。Desk27.cs 可重建这套角色纹理。
+眼睑在原画虹膜上连续移动。松鼠和栖鸟分别按三维姿态烘焙，飞燕实时计算机身、翼关节和尾羽的投影。
+室内人物采用骨骼动画，窗框遮挡随纹理保存。渲染时再叠加窗帘和列车。
+一名常驻书桌的打字者，两条独立走动轨道分别对应二楼右窗的太太和一楼看书的儿子。
+以下命令检查五分钟室内出场记录，以及十五分钟内蝴蝶和兔兔的重叠情况。
+  "%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /platform:x64 /out:HouseCheck.exe qa\HouseCheck.cs src\House.cs
+  HouseCheck.exe
+  python qa\bfx28\check.py live 120
+像素测试对 7680 × 2160 画面中的狗和蝴蝶分别绘制透明度。忽略投影，透明度均达到 12/255 计作重叠。
+指定蝴蝶进入收翅着陆、停稳、起飞这三段时才允许触及耳缘半径 32 像素内。以停稳为零点，区间为 −0.32 至 1.11 秒。
+Scene.hlsl 按抬头角度、下颌开度和舌头伸出量逐帧计算哈欠。Aquatic.cs 让四肢分段划水，龟壳尺寸固定。
+编译正式版本后，在命令提示符中运行以下两行可以测试六次苏醒、三种蝴蝶、间隔与首尾姿态。
+  "%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /platform:x64 /r:Mizube.exe /r:System.Drawing.dll /r:System.Windows.Forms.dll /out:DogCheck.exe qa\DogCheck.cs
+  DogCheck.exe
+大龟运动检查可独立编译。在同一命令提示符中执行
+  "%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /platform:x64 /out:SwimCheck.exe qa\t24verify.cs src\Aquatic.cs
+  SwimCheck.exe
+附带的 qa\cadence24assert.cs 检查帧率上限与垂直同步，qa\cadence24step.cs 测离屏调度。
+二者均使用编译 DogCheck 的方法，改成对应的文件名，加上 /r:System.Windows.Forms.dll /r:System.Drawing.dll。
+运行 cadence24step.exe 720 可采集 720 帧，结果不包含桌面合成。
+同样编译 qa\Quick27.cs、qa\Panel27.cs、qa\Render27.cs。Quick27.exe 验证快捷键，Panel27.exe 360 对六个场景使用隐藏的交换链测试，Render27.exe bench 240 测离屏渲染吞吐。
+
+3.0 复测（仅开发时使用） 
+在源码根目录运行 Build.cmd。以下动作取样和 GPU 时间戳检测只在内存中绘制，不接管桌面。
+  "%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /platform:x64 /unsafe+ /optimize+ /r:System.Drawing.dll /out:qa\Opacity30.exe qa\Opacity30.cs
+  qa\Opacity30.exe Mizube.exe 384 405 120 qa\first
+  qa\Opacity30.exe Mizube.exe 820 841 120 qa\second
+  qa\Opacity30.exe Mizube.exe 384 405 120 qa\paws mix
+排除地面投影，每帧将透明度不低于 12 的狗轮廓向内缩 5 像素，标记内部透明度不足 229 的位置。
+四邻接连通面积和标记图可用于定位大块透底。细毛和肢体交界处可能保留零星半透明像素。
+mix 模式单独检查靠近地面的前景腿与下层各贡献至少四分之一的像素。此项提示交叠风险。
+  "%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /platform:x64 /unsafe+ /optimize+ /r:System.Drawing.dll /out:qa\Pacing30.exe qa\Pacing30.cs
+  qa\Pacing30.exe Mizube.exe 380 24
+  "%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /platform:x64 /unsafe+ /optimize+ /r:System.Drawing.dll /out:qa\Foot30.exe qa\Foot30.cs
+  qa\Foot30.exe Mizube.exe 384 405 120 qa\Foot
+Foot30 固定检查两次全身抖毛时四个脚掌中心与趾端轮廓。Pacing30 检测 7680 × 2160 的整场离屏绘制，实际桌面帧率仍受合成器影响。
+
+可选开发工具
+  用编译 Panel27 的相同参数编译 qa\Continuous29.cs，运行 Continuous29.exe 可连续测 2400 帧。
+  执行以下命令可以检查两个起卧片段中相邻帧的变化。数字为兔兔图层的像素统计，不能代表实际显示帧率。
+  python qa\pose29\check.py --tag current
+  python qa\pose29\check.py --tag later --start 821 --end 839
+  python qa\pose29\compare.py current later
+  python film30.py "C:\path\to\ffmpeg.exe" 可导出 24 秒的兔兔起卧特写。
+  qa\paired30.py 是可选的双版本对照工具，需同时准备好两版从相同时刻导出的 24 秒视频。
+  build.py 与 Build.cmd 等价。编译测试程序后，可用以下命令校验云速或导出预览。
+  python motion22.py
+  python film28.py "C:\path\to\ffmpeg.exe"
+  预览调用正式版 Mizube.exe，按原速 120 帧/秒渲染六个镜头，省略中间等待。导出预览才需要 FFmpeg。
+  所有素材已内置。若需重新烘焙本版新增的角色纹理，可在源码根目录运行以下命令。
+  "%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /optimize+ /platform:x64 /r:System.Drawing.dll RedSquirrel.cs
+  RedSquirrel.exe
+  python sparrow25.py
+  python house25.py
+  "%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /optimize+ /platform:x64 /r:System.Drawing.dll Desk27.cs
+  Desk27.exe
+  若需重新生成植被、池塘、天空及列车，早期素材见 https://github.com/nisen0808-web/mizube-pond-desktop
+  使用 Python 3.12、Pillow、NumPy，先还原原始项目的 work/living_master 目录。
+  python prepare.py <living_master>
+  python grove.py <living_master/living2/stage> assets
+  python aquatic.py <living_master>
+  python skydeck.py
+  python field.py
+  python butterflies.py
+  这些工具只在制作阶段使用。

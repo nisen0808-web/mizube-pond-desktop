@@ -1,0 +1,26 @@
+using System;
+using System.Windows.Forms;
+using System.Reflection;
+using System.Runtime.InteropServices;
+[assembly: DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+[assembly: AssemblyTitle("水边的电车 · 兔兔与蝴蝶")]
+[assembly: AssemblyProduct("Mizube Desktop")]
+[assembly: AssemblyDescription("Summer pond | Animated desktop for Windows")]
+[assembly: AssemblyVersion("3.0.0.0")]
+static class Program {
+    [STAThread] public static int Main(string[] args) {
+        try {
+#if TEST
+            if(args.Length>0&&args[0].StartsWith("test"))return Test.Run(args);
+#endif
+            return Host.Run(args);
+        }catch(Exception e){
+#if TEST
+            Console.Error.WriteLine(e);
+#else
+            MessageBox.Show("动态桌面未能启动。\r\n"+e.Message,"水边的电车",MessageBoxButtons.OK,MessageBoxIcon.Error);
+#endif
+            return 1;
+        }
+    }
+}
