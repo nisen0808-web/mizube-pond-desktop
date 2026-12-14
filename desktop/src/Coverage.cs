@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.Runtime.InteropServices;
 
@@ -8,33 +9,76 @@ public static partial class Host {
     [DllImport("dwmapi.dll",EntryPoint="DwmGetWindowAttribute")]
     static extern int CloakState(IntPtr hwnd,int attribute,out int value,int bytes);
 
-    // Use a single opaque frame covering this monitor. A maximized window on
-    // the other monitor, or a collection of partial windows, is insufficient.
-    static bool CoversWorkArea(Rectangle area,Rectangle frame,int exStyle,bool cloaked){
-        if(area.Width<=0 || area.Height<=0 || cloaked)return false;
-        if((exStyle & (Transparent|Layered|NoActivate))!=0)return false;
-        return frame.Contains(area);
+    [DllImport("user32.dll",ExactSpelling=true)]
+    static extern int GetWindowRgnBox(IntPtr hwnd,out RC bounds);
+
+    static bool OpaqueCandidate(int exStyle,bool cloaked){
+        return !cloaked && (exStyle & (Transparent|Layered|NoActivate|NoRedirect))==0;
     }
+    static bool CoversWorkArea(Rectangle area,Rectangle frame,int exStyle,bool cloaked){
+        return area.Width>0 && area.Height>0 && OpaqueCandidate(exStyle,cloaked) && frame.Contains(area);
+    }
+
+    static bool DesktopOrShell(string type){
+        return String.IsNullOrEmpty(type) || type=="Progman" || type=="WorkerW" ||
+               type=="SHELLDLL_DefView" || type=="Shell_TrayWnd" || type=="Shell_SecondaryTrayWnd";
+    }
+    static bool RectangularWindow(int kind,Rectangle region,Size window){
+        // Ordinary windows have no explicit region (ERROR). Never fill the
+        // bounding box of a custom shape or of an empty window.
+        return kind==0 || (kind==2 && region==new Rectangle(Point.Empty,window));
+    }
+
+    // Remove each intersection as up to four disjoint strips. Overlap cannot
+    // count twice and a one-pixel opening anywhere keeps the scene playing.
+    const int MaxFragments=256;
+    static void SubtractFrame(List<Rectangle> visible,Rectangle frame){
+        for(int i=visible.Count-1;i>=0;i--){
+            Rectangle box=visible[i],cut=Rectangle.Intersect(box,frame);
+            if(cut.Width<=0 || cut.Height<=0)continue;
+            visible.RemoveAt(i);
+            if(box.Top<cut.Top)visible.Add(Rectangle.FromLTRB(box.Left,box.Top,box.Right,cut.Top));
+            if(box.Bottom>cut.Bottom)visible.Add(Rectangle.FromLTRB(box.Left,cut.Bottom,box.Right,box.Bottom));
+            if(box.Left<cut.Left)visible.Add(Rectangle.FromLTRB(box.Left,cut.Top,cut.Left,cut.Bottom));
+            if(box.Right>cut.Right)visible.Add(Rectangle.FromLTRB(cut.Right,cut.Top,box.Right,cut.Bottom));
+            if(visible.Count>MaxFragments)return;
+        }
+    }
+    static bool IntersectsVisible(List<Rectangle> visible,Rectangle frame){
+        if(frame.Width<=0 || frame.Height<=0)return false;
+        foreach(var part in visible)if(part.IntersectsWith(frame))return true;
+        return false;
+    }
+
     static bool Covered(IntPtr iconRoot,Rectangle area){
-        bool covered=false;
-        EnumWindows(delegate(IntPtr h,IntPtr unused){
-            if(h==iconRoot)return false;
-            if(!IsWindowVisible(h)||IsIconic(h))return true;
-            int style=GetWindowLong(h,-20);
+        if(iconRoot==Z || area.Width<=0 || area.Height<=0)return false;
+        var visible=new List<Rectangle>{area};
+        // Only siblings above the icon host can count. Walk upwards once,
+        // bounded like Follows in case the shell changes during enumeration.
+        IntPtr h=iconRoot;
+        for(int n=0;n<512;n++){
+            h=GetWindow(h,3); // GW_HWNDPREV
+            if(h==Z || h==iconRoot)break;
+            if(!IsWindowVisible(h) || IsIconic(h))continue;
             RC r;
-            if(!GetWindowRect(h,out r) ||
-               !CoversWorkArea(area,Rectangle.FromLTRB(r.l,r.t,r.r,r.b),style,false))return true;
-            string type=Class(h);
-            if(type=="Progman" || type=="WorkerW" || type=="SHELLDLL_DefView" ||
-               type=="Shell_TrayWnd" || type=="Shell_SecondaryTrayWnd")return true;
+            if(!GetWindowRect(h,out r))continue;
+            Rectangle outer=Rectangle.FromLTRB(r.l,r.t,r.r,r.b);
+            if(!IntersectsVisible(visible,outer))continue;
+            int style=GetWindowLong(h,-20);
+            if(!OpaqueCandidate(style,false) || DesktopOrShell(Class(h)))continue;
             int cloaked;
-            // A hidden virtual desktop or invisible resize border is not coverage.
-            if(CloakState(h,14,out cloaked,4)!=0 || cloaked!=0)return true;
-            if(WindowFrame(h,9,out r,16)!=0)return true;
-            if(!CoversWorkArea(area,Rectangle.FromLTRB(r.l,r.t,r.r,r.b),style,false))return true;
-            if(!Follows(h,iconRoot))return true;
-            covered=true;return false;
-        },Z);
-        return covered;
+            if(CloakState(h,14,out cloaked,4)!=0 || cloaked!=0)continue;
+            if(WindowFrame(h,9,out r,16)!=0)continue;
+            // DWM bounds exclude the invisible resizing border on snapped windows.
+            Rectangle frame=Rectangle.Intersect(outer,Rectangle.FromLTRB(r.l,r.t,r.r,r.b));
+            if(!IntersectsVisible(visible,frame))continue;
+            int kind=GetWindowRgnBox(h,out r);
+            if(!RectangularWindow(kind,Rectangle.FromLTRB(r.l,r.t,r.r,r.b),outer.Size))continue;
+            if(CoversWorkArea(area,frame,style,false))return true;
+            SubtractFrame(visible,frame);
+            if(visible.Count==0)return true;
+            if(visible.Count>MaxFragments)break;
+        }
+        return false;
     }
 }

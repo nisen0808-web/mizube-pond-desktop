@@ -26,6 +26,10 @@ public sealed unsafe partial class Renderer {
         if(layer==1 || layer==5){
             p[20]=skyLeft;p[21]=skyView==Nil?0:1/skySpan;p[22]=skyLod;
         }
+        // Leaves and curtains use jointA for the second cell and mix.
+        if(layer==5 || layer==21){
+            p[24]=groveU;p[25]=groveV;p[26]=groveMix;
+        }
         update(context,constant,0,Nil,p,0,0);issue(context,4,0);
     }
     // Premultiplied sample interpolation, including the last column of each row.

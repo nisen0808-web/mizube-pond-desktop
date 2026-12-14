@@ -54,19 +54,27 @@ public sealed partial class Renderer
     };
     static readonly int[] GroveOrder = { 4, 5, 2, 3, 0, 1 };
 
+    // The padding within a cell affects its sampled extent, never the stride
+    // to its neighbour. Curtain 255 loops to zero; leaf 14 holds at the end.
+    float groveU,groveV,groveMix;
+    void GrovePair(string id,double frame,double x,double y,int w,int h,
+                   int cols,int rows,double du,double dv,bool loop)
+    {
+        int count=cols*rows;
+        int whole=(int)Math.Floor(frame), i=whole%count;
+        int next=i+1<count ? i+1 : loop ? 0 : i;
+        groveU=(float)(next%cols-i%cols)/cols;
+        groveV=(float)(next/cols-i/cols)/rows;
+        groveMix=(float)(frame-whole);
+        Sprite(id,x,y,w,h,1,0,0,0,(i%cols)/(double)cols+du,(i/cols)/(double)rows+dv,
+               1.0/cols-2*du,1.0/rows-2*dv);
+    }
+
     void GroveCurtain(string id, double frame, double x, double y, int w, int h)
     {
-        double a = Math.Floor(frame);
-        double mix = frame - a;
-        int i = (int)a & 255;
-        double du = 2.0 / (w + 4) / 16;
-        double dv = 2.0 / (h + 4) / 16;
-        for (int j = 0; j < 2; ++j)
-        {
-            Sprite(id, x, y, w, h, j == 0 ? 1 : mix, 0, 0, 0,
-                   (i % 16) / 16.0 + du, (i / 16) / 16.0 + dv, .0625 - du * 2, .0625 - dv * 2);
-            i = (i + 1) & 255;
-        }
+        layer=21;
+        GrovePair(id,frame,x,y,w,h,16,16,2.0/(w+4)/16,2.0/(h+4)/16,true);
+        layer=0;
     }
 
     static readonly int[,] GroveHanging = {
@@ -88,18 +96,9 @@ public sealed partial class Renderer
                           .19 * Math.Sin(a * 67 - delay * 4.4 - .44 * i) +
                           .08 * Math.Sin(a * 113 - .44 * i);
             double f = 14 * GroveUnit(.5 + .67 * gust * wave);
-            int j = (int)f;
-            double mix = f - j;
             double du = 2.0 / (((w + 1) / 2 + 4) * 5);
             double dv = 2.0 / (((h + 1) / 2 + 4) * 3);
-            Sprite(GroveGroups[i], x, y, w, h, 1, 0, 0, 0,
-                   (j % 5) / 5.0 + du, (j / 5) / 3.0 + dv, .2 - 2 * du, 1.0 / 3 - 2 * dv);
-            if (mix > .001 && j < 14)
-            {
-                ++j;
-                Sprite(GroveGroups[i], x, y, w, h, mix, 0, 0, 0,
-                       (j % 5) / 5.0 + du, (j / 5) / 3.0 + dv, .2 - 2 * du, 1.0 / 3 - 2 * dv);
-            }
+            GrovePair(GroveGroups[i],f,x,y,w,h,5,3,du,dv,false);
         }
         layer=0;
     }

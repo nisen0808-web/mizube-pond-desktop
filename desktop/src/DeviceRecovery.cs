@@ -54,17 +54,26 @@ internal sealed class RendererChange {
     const double Interval=45;
     readonly object gate=new object();
     int generation;
-    bool working;
+    bool working,loadingSettings;
     Renderer ready;
     double due;
 
     internal void Invalidate(double now,bool defer){
+        CancelForPause();
+        due=defer?now+Interval:now;
+    }
+
+    // A hidden/paused desktop must not commit a queued renderer. Preserve
+    // the hardware retry deadline across short pauses, even if it passes
+    // while hidden. A cancelled user selection may restart at once instead.
+    internal void CancelForPause(){
         Renderer discard;
         lock(gate){
             ++generation;
             discard=ready; ready=null;
+            if(loadingSettings && (working || discard!=null))due=0;
+            loadingSettings=false;
         }
-        due=defer?now+Interval:now;
         if(discard!=null)discard.Dispose();
     }
 
@@ -95,6 +104,7 @@ internal sealed class RendererChange {
                     // A quality change on WARP may stay on WARP. A hardware
                     // retry must never spend seconds constructing a second WARP.
                     bool hardwareOnly=!original.Software || !quality;
+                    loadingSettings=quality;
                     working=ThreadPool.QueueUserWorkItem(delegate{Prepare(ticket,hardwareOnly);});
                 }
                 return null;

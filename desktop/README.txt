@@ -1,4 +1,4 @@
-﻿Mizube Desktop 3.1 RC3   /   可重建源码与纹理
+﻿Mizube Desktop 3.1 RC4   /   可重建源码与纹理
 
 本包为开发留档。运行成品只需 Mizube.exe。
 本包已包含全部渲染纹理，无需下载第一版或使用第三方开发工具即可重新编译。
@@ -18,7 +18,7 @@ assets 保留 72 张原 PNG。Build.rsp 列出当前使用的 61 张及预编译
 Panel27 和 Continuous29 统计的是窗口帧间隔，无法测量物理面板实际显示的帧数。
 运行前请先阅读 使用说明.txt。
 
-3.1 RC3 编译与验证
+3.1 RC4 编译与验证
 从解压后的源码目录依次执行
   Build.cmd
   Build.cmd test
@@ -33,19 +33,23 @@ Graphics31 检查 15 Hz 缓存、可见范围、同帧切换全景、跳转和 1
 Continuous29 跳过 Runner.Start，统计隐藏窗口提交间隔。Pacing30 通过 D3D 时间戳记录离屏耗时，可在秒数后追加 --efficient 或 --bc7。不能从这些数据推断实际耗电、面板显示帧数或所有显卡的性能。
 实际锁屏、熄屏、笔记本供电、异刷新率多屏和驱动重启仍需在对应设备上验收。
 
-RC3 回归检查
+RC4 回归检查
+CoverageTest 检查分屏、缝隙和 4000 组随机矩形。PhaseTest 模拟 96 组半小时时钟轨迹，用于检查正负 50 ppm 漂移。它不模拟真实桌面队列和物理扫描。
+ResumeTest 通过隐藏窗口和模拟消息检查睡眠、锁屏、重连、软件设备重试与暂停期间设备失效。
+Transitions 检查树叶、窗帘、云层和收爪处的相邻像素变化，并检查这些区域还有运动。两种画质都要通过。
+在通过 CheckGpu 后执行 Continuous29.exe --trains，可分别记录四列车经过前后的 2400 帧提交间隔。completed DwmFlush 只统计调用成功，adjusted 是从相邻截止时间估算的微调次数。
 CheckCpu 还会执行 Bc7Alpha.exe，用独立解码器检查 BC7 模式 4 和 6。遍历六套角色图集、原版及裁剪版的完整 mip 链，若任一 RGB 分量超过透明度，或全透明像素变为非零，则失败。
 预览只读取上限与均匀帧间隔，不按空闲时段降帧。cadence24assert 还会逐帧扫描 900 秒动作周期，确认甩头与起卧抖毛不被降帧。
 执行 CheckGpu 后可单独指定显示器做 31 分钟时钟验证。先用不带参数的 OutputTimingTest.exe 查看当前设备名，再将下一行换成实际副屏名称。
   OutputTimingTest.exe 3 --draw --present
   OutputTimingTest.exe 1860 \\.\DISPLAY2 --draw
 --draw 组合离屏绘制和真实输出垂直消隐等待。--present 追加隐藏窗口的一分频与二分频提交测试。如果驱动对隐藏窗口报告遮挡，该部分显示为跳过。它不采集物理面板，不改变桌面。普通 Pacing30 只有 GPU 时间戳，不等待指定屏幕。
-下列命令可以比较分辨率和频率。第二行使用两版 EXE，各档跑 6 秒，按顺序比较 RC2 高效、RC3 原画和 RC3 高效。
+下列命令可以比较分辨率和频率。第二行使用两版 EXE，各档跑 6 秒，按顺序比较 上版高效、本版原画和本版高效。
   Pacing30.exe Mizube.exe 380 6 --efficient --screen 1920 1080 60
-  qa\DeltaGpu.cmd "C:\Mizube-RC2\Mizube.exe" 6
+  qa\DeltaGpu.cmd "C:\Mizube-RC3\Mizube.exe" 6
   Pacing30.exe Mizube.exe 380 24 --efficient --screen 7680 2160 120
-  python qa\CompareFrames.py "C:\Mizube-RC2\Check.exe"
-最后一行用 Python 3 比较两次 Build.cmd test 产生的程序，对三种分辨率各抽取 20 个时间点。OutputTimingTest 在读屏幕尺寸前启用与主程序相同的逐显示器 DPI 感知。
+  python qa\CompareFrames.py "C:\Mizube-RC4-rebuild\Check.exe"
+最后一行用 Python 3 比较两次 Build.cmd test 产生的程序，对三种分辨率各抽取 20 个时间点。此项要求画面完全相同，适合比较同一版本的两次构建。RC4 有意调整了部分绘制结果，和 RC3 的差异请用 Transitions 检查。OutputTimingTest 在读屏幕尺寸前启用与主程序相同的逐显示器 DPI 感知。
 
 可选渲染模式
   Mizube.exe --preview

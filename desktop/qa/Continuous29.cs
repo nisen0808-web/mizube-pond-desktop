@@ -6,12 +6,15 @@ using System.Diagnostics;
 using System.Threading;
 class Benchmark
 {
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    static extern IntPtr SetThreadDpiAwarenessContext(IntPtr value);
     const BindingFlags any=BindingFlags.Public|BindingFlags.NonPublic|BindingFlags.Instance;
     static void Report(string name, double[] samples, double tol) {
         double sum=0;int skipped=0; foreach(var x in samples){sum+=x;if(x>tol)skipped++;} Array.Sort(samples);
-        Console.WriteLine("{0} n={1} fps={2:F2} min={3:F2} median={4:F2} p95={5:F2} max={6:F2} >{7:F0}ms={8}",name,samples.Length,samples.Length*1000/sum,samples[0],samples[samples.Length/2],samples[(int)(samples.Length*.95)],samples[samples.Length-1],tol,skipped);
+        Console.WriteLine("{0} n={1} fps={2:F2} min={3:F2} median={4:F2} p95={5:F2} max={6:F2} >{7:F1}ms={8}",name,samples.Length,samples.Length*1000/sum,samples[0],samples[samples.Length/2],samples[(int)(samples.Length*.95)],samples[samples.Length-1],tol,skipped);
     }
     [STAThread] static void Main(string[] args) {
+      try{ SetThreadDpiAwarenessContext(new IntPtr(-4)); }catch(EntryPointNotFoundException){}
       int n=2400;
       Application.EnableVisualStyles();
       var runner=typeof(Host).GetNestedType("Runner",BindingFlags.NonPublic);
@@ -35,7 +38,15 @@ class Benchmark
         }
         
         var step=runner.GetMethod("Step",any);var next=runner.GetField("next",any);
-        foreach(double start in new double[]{384.5}) { int cap=120; runner.GetMethod("SeekScene",any).Invoke(run,new object[]{start,false});
+        bool trains=Array.IndexOf(args,"--trains")>=0;
+        var synced=typeof(Renderer).GetProperty("CompositorSynced",any);
+        var occluded=typeof(Renderer).GetProperty("Occluded",any);
+        var elapsed=typeof(Renderer).GetProperty("CompositorWait",any);
+        var scheduled=runner.GetField("scheduledPeriod",any);
+        double[] starts=trains?new double[]{-.25,74.75,149.75,224.75}:new double[]{384.5};
+        foreach(double start in starts) {
+          int cap=Array.IndexOf(args,"--half")>=0?60:120; runner.GetMethod("SeekScene",any).Invoke(run,new object[]{start,false});
+          int success=0,hidden=0,plausible=0,aligned=0,resets=0;
           runner.GetField("cap",any).SetValue(run,cap);
           runner.GetField("dirty",any).SetValue(run,true);
           double stamp=0;int i=-8;int wait=0;
@@ -45,14 +56,25 @@ class Benchmark
             if(target==stamp){wait++; continue;}
             double now=sw.Elapsed.TotalMilliseconds;
             if(i>=0)samples[i]=now-last;
+            if(i>=0){
+                if((bool)occluded.GetValue(r,null))hidden++;
+                if((bool)synced.GetValue(r,null))success++;
+                double dt=(double)scheduled.GetValue(run);
+                double duration=(double)elapsed.GetValue(r,null);
+                if(duration>=.03*dt && duration<=1.40*dt)plausible++;
+                double change=Math.Abs(target-stamp-dt);
+                if(change>.001001*dt)resets++;
+                else if(change>1e-10)aligned++;
+            }
             last=now; stamp=target; ++i;
           }
           Console.WriteLine("hz={0} waits={1}",runner.GetField("hz",any).GetValue(run),wait);
+          Console.WriteLine("completed DwmFlush={0} plausible={1} adjusted={2} resets={3} occluded={4}",success,plausible,aligned,resets,hidden);
           for (int j=0;j<4;j++){
               var group = new double[600]; Array.Copy(samples,j*600,group,0,600);
-              Report("window "+(start+5*j)+"s",group,12);
+              Report("window "+(start+j*600.0/cap)+"s",group,1500.0/cap);
           }
-          Report("D3D11 hidden t="+start+" cap="+cap,samples,12);
+          Report("D3D11 hidden t="+start+" cap="+cap,samples,1500.0/cap);
         }
       }
     }

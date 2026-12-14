@@ -19,6 +19,7 @@ Texture2D nearCloud : register(t6);
 Texture2D scuds : register(t7);
 Texture2D skyCache : register(t8);
 SamplerState linearClamp : register(s0);
+SamplerState cloudWrap : register(s1); // tile horizontally, clamp vertically
 struct Interpolated { float4 pos : SV_Position; float2 uv : TEXCOORD0; float2 world : TEXCOORD1; };
 Interpolated Vertex(uint id:SV_VertexID) {
     Interpolated o;
@@ -66,13 +67,13 @@ float3 skyAt(float2 p,float level) {
     float2 uv = p/float2(7680,576);
     float3 air = atmosphere.SampleLevel(linearClamp,uv,level).rgb;
     float phase = view.w;
-    float2 farUV = float2(frac(p.x/2870-phase),uv.y);
-    float2 nearUV = float2(frac(p.x/5060-phase),uv.y);
-    float2 mistUV = float2(frac(p.x/3750-phase),uv.y);
-    air=over(air,highCloud.SampleLevel(linearClamp,farUV,level)*.87);
-    air=over(air,nearCloud.SampleLevel(linearClamp,nearUV,level));
+    float2 farUV = float2(p.x/2870-phase,uv.y);
+    float2 nearUV = float2(p.x/5060-phase,uv.y);
+    float2 mistUV = float2(p.x/3750-phase,uv.y);
+    air=over(air,highCloud.SampleLevel(cloudWrap,farUV,level)*.87);
+    air=over(air,nearCloud.SampleLevel(cloudWrap,nearUV,level));
     air=over(air,mountFuji(p,level));
-    return over(air,scuds.SampleLevel(linearClamp,mistUV,level)*.56);
+    return over(air,scuds.SampleLevel(cloudWrap,mistUV,level)*.56);
 }
 float dogShade(float2 uv,float2 center,float2 dim){
     float2 v=(uv-center)/dim;
@@ -511,6 +512,9 @@ float4 dogLeg27(float2 p) {
     float comb=.52*sin(.214*off+sin(.049*at.y))+.36*cos(.67*off+.12*at.y)+.16*sin(1.71*off);
     float edge=skin.x+comb*(3+4*abs(roll)*(1-down));
     float aa=max(1,exp2(view.z)*1.55);
+    // The radius floor keeps the normal finite. Retract the last sliver of
+    // fur beyond the AA width before the host stops issuing the folded leg.
+    edge-=(aa+5+4.5*abs(roll))*(1-smoothstep(0,.06,open));
     float mask=smoothstep(-aa,aa,edge);
     if(mask<=0)return 0;
     float across=at.x-lerp(0,wrist.x-top.x,down);
@@ -811,6 +815,11 @@ float3 SceneSky(float2 p,float level,bool useCache){
     }
     return skyAt(p,level);
 }
+float4 KeyLeaves(float4 leaf,float3 sky,float amount) {
+    float3 rgb=leaf.rgb/max(.003,leaf.a);
+    float key=smoothstep(.43,.74,rgb.b)*(1-smoothstep(-.03,.115,max(rgb.r,rgb.g)-rgb.b));
+    return float4(lerp(leaf.rgb,sky*leaf.a,key*amount),leaf.a);
+}
 float4 SpritePixel(Interpolated i):SV_Target {
     const float2 size=float2(15360,4320);
     float2 uv=i.uv;
@@ -819,6 +828,20 @@ float4 SpritePixel(Interpolated i):SV_Target {
     }
     if(frame.z<.5) return paint.Sample(linearClamp,uv)*frame.y;
     float2 p=i.world;
+    if(frame.z==5 || frame.z==21){
+        // Interpolate premultiplied cells before a single source-over. Key
+        // each leaf pose independently while sharing one sky lookup.
+        float4 a=paint.Sample(linearClamp,uv);
+        float4 b=paint.Sample(linearClamp,uv+jointA.xy);
+        if(frame.z==5){
+            float h=p.x<1750?575:(p.x<5350?955:1110);
+            float amount=1-smoothstep(h-20,h+26,p.y);
+            float3 sky=SceneSky(p*.5,view.z,pose.y>0);
+            a=KeyLeaves(a,sky,amount);
+            b=KeyLeaves(b,sky,amount);
+        }
+        return lerp(a,b,jointA.z)*frame.y;
+    }
     if(frame.z>19.5 && frame.z<20.5){
         float2 delta=crop.x+2*crop.z>1.0001?float2(-crop.x,crop.w):float2(crop.z,0);
         float4 a=paint.Sample(linearClamp,uv);
@@ -832,17 +855,6 @@ float4 SpritePixel(Interpolated i):SV_Target {
         float4 c2=paint.Sample(linearClamp,uv+float2(0,crop.w));
         float4 c3=paint.Sample(linearClamp,uv+crop.zw);
         return lerp(lerp(c0,c1,view.w),lerp(c2,c3,view.w),frame.x)*frame.y;
-    }
-    if(frame.z>4.5) {
-        // Re-key the sky showing between the original moving leaves, leaving their
-        // alpha falloff in place to occlude the static twigs below them.
-        float4 leaf=paint.Sample(linearClamp,uv);
-        float3 rgb=leaf.rgb/max(.003,leaf.a);
-        float key=smoothstep(.43,.74,rgb.b)*(1-smoothstep(-.03,.115,max(rgb.r,rgb.g)-rgb.b));
-        float h=p.x<1750?575:(p.x<5350?955:1110);
-        key*=1-smoothstep(h-20,h+26,p.y);
-        leaf.rgb=lerp(leaf.rgb,SceneSky(p*.5,view.z,pose.y>0)*leaf.a,key);
-        return leaf*frame.y;
     }
     float2 wp=p/size;
     float3 weights=matte.SampleLevel(linearClamp,wp,view.z).rgb;

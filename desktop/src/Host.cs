@@ -112,6 +112,21 @@ public static partial class Host
         sync=divisor>=1 && divisor<=4 && Math.Abs(refresh-fps*divisor)<1.05 ? divisor:1;
         return Math.Max(1/fps,sync/refresh);
     }
+    // DwmFlush follows the primary compositor. Follow steady clock errors
+    // without feeding its per-frame wake jitter into the scene clock.
+    static double AlignDeadline(double deadline,double period,double wake,
+                          bool even,bool secondary,bool waited,double elapsed,double previous=0) {
+        if(!even || !waited || period<=0)return deadline;
+        double delta=wake-deadline;
+        if(secondary)return Math.Abs(delta)<.30*period?wake:deadline;
+        // Ignore stalls and immediate returns. A stable sequence of wakes
+        // can start out of phase, e.g. following a seek or unpause.
+        if(elapsed<.03*period || elapsed>1.40*period || Math.Abs(delta)>=.97*period)return deadline;
+        bool steady=previous>0 && Math.Abs(wake-previous-period)<.12*period;
+        if(!steady && (Math.Abs(delta)>=.30*period || elapsed<.40*period))return deadline;
+        double limit=.001*period;
+        return deadline+Math.Max(-limit,Math.Min(limit,delta/16));
+    }
     static int TrainCap(double t,int cap) {
         return Renderer.PlaybackCap(t,cap);
     }
@@ -425,7 +440,7 @@ public static partial class Host
         bool covered,started;
         int hz=60,cap=120,width,height,tries;
         bool evenCadence=true,adaptive,secondary;
-        double refresh=60,scheduledPeriod;
+        double refresh=60,scheduledPeriod,priorWake;
         double next,poll,baseTime,position,skyPosition,retry,attachedAt;
         IntPtr lastRequest;
         bool paused,suspended,ending,busy;
@@ -444,7 +459,7 @@ public static partial class Host
         }
         public void Toggle() {
             FreezeAt(clock.Now); paused=!paused;dirty=true;
-            if(paused)replacement.Invalidate(clock.Now,renderer!=null && renderer.MatchesSettings);
+            if(paused)replacement.CancelForPause();
             if(tray!=null) {
                 tray.Text=Title+(paused?"  ·  已暂停":"  ·  正在播放");
                 pause.Text=paused?"继续播放":"暂停";
@@ -637,10 +652,13 @@ public static partial class Host
         void Suspend(bool sleep) {
             if(sleep==suspended)return;
             FreezeAt(clock.Now);suspended=sleep;dirty=true;
-            if(sleep)replacement.Invalidate(clock.Now,renderer!=null && renderer.MatchesSettings);
+            if(sleep)replacement.CancelForPause();
             next=0;
         }
         void Survey() {
+            // A paused surface has no Present calls to report a device reset.
+            if(paused && renderer!=null && !renderer.DeviceHealthy)
+                throw new InvalidOperationException("暂停期间显卡设备已重置。");
             if(preview) {
                 covered=win.WindowState==FormWindowState.Minimized;
                 if(clock.Now-attachedAt>10)tries=0;
@@ -715,7 +733,9 @@ public static partial class Host
             now=clock.Now;
             // Absolute deadlines: Present may have already waited for the next
             // refresh. Only sleep for remaining time when the queue runs ahead.
-            if(dirty || Math.Abs(scheduledPeriod-period)>.00005 || now-next>.65*period) next=now;
+            if(dirty || Math.Abs(scheduledPeriod-period)>.00005 || now-next>.65*period){
+                next=now;priorWake=0;
+            }
             scheduledPeriod=period;
             double remaining=next-now;
             if(remaining>Math.Min(.001,period*.12)) {clock.Wait(Math.Min(.10,remaining-.00015));return;}
@@ -724,6 +744,7 @@ public static partial class Host
             double sample=(position+dt)%Renderer.MeadowPeriod;
             if(preview)win.ShowTime(sample%300,paused);
             dirty=false;next+=period;
+            renderer.PlanWait(next-clock.Now,refresh);
             Renderer fresh=paused || ending ? null : replacement.TryFrame(renderer,now,
                 preview?win.surface.Handle:layer.Handle,width,height,sample,skyPosition+dt);
             if(fresh==null)renderer.Draw(sample,skyPosition+dt,true);
@@ -731,12 +752,12 @@ public static partial class Host
                 var old=renderer;renderer=fresh;old.Dispose();
                 dirty=true;
             }
-            // Correct phase drift only after a real selected-output wait.
-            // Keep the timer as the floor when DXGI fails or returns early.
-            if(secondary && evenCadence && renderer.OutputSynced && !renderer.Occluded){
+            if(!dirty && !paused && !renderer.Occluded) {
+                bool waited=secondary?renderer.OutputSynced:renderer.CompositorSynced;
                 double wake=clock.Now;
-                if(Math.Abs(wake-next)<.30*period)next=wake;
-            }
+                next=AlignDeadline(next,period,wake,evenCadence,secondary,waited,renderer.CompositorWait,priorWake);
+                priorWake=evenCadence && !secondary && waited && renderer.CompositorWait>=.03*period ? wake:0;
+            }else priorWake=0;
             if(power!=null && renderer.Occluded){Suspend(true);nextProbe=clock.Now+.25;}
         }
         void Idle(object sender,EventArgs args) {
@@ -766,6 +787,7 @@ public static partial class Host
         public int Start() {
             ApplyPreferences(DesktopPreferences.Load(DesktopPreferences.DefaultPath));
             power=new DesktopPower();
+            power.OnSuspend=delegate { Suspend(true); };
             if(preview) {
                 win=new Player(this); win.Show(); win.PerformLayout();
                 Load(win.surface.Handle,Math.Max(1,win.surface.Width),Math.Max(1,win.surface.Height));

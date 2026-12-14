@@ -9,7 +9,7 @@ Check.exe test-time || exit /b 1
 Prefs31.exe || exit /b 1
 "%csc%" /nologo /platform:x64 /unsafe /optimize+ /codepage:65001 /r:Mizube.exe /r:System.Drawing.dll /out:Bc7Alpha.exe qa\Bc7Alpha.cs || exit /b 1
 Bc7Alpha.exe || exit /b 1
-for %%i in (cadence24assert DogCheck StartupCheck Quick27) do (
+for %%i in (cadence24assert DogCheck StartupCheck Quick27 CoverageTest PhaseTest) do (
     "%csc%" /nologo /platform:x64 /codepage:65001 /r:Mizube.exe /r:System.Drawing.dll /r:System.Windows.Forms.dll /out:%%i.exe qa\%%i.cs || exit /b 1
     %%i.exe --headless || exit /b 1
 )

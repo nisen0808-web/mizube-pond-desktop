@@ -48,16 +48,26 @@ public sealed unsafe partial class Renderer : IDisposable {
     delegate int Map(IP ctx,IP src,int sub,int mode,int flags,out Mapped memory);
     delegate void Unmap(IP ctx,IP src,int sub);
     delegate void Reset(IP ctx);
-    IP device,context,swap,screen,rt,readback,vs,ps,sampler,blend,raster,constant;
+    IP device,context,swap,screen,rt,readback,vs,ps,sampler,cloudWrap,blend,raster,constant;
     int width,height;
     static readonly IP Nil=IP.Zero;
     Dictionary<string,IP> textures=new Dictionary<string,IP>(StringComparer.Ordinal);
     Bind bind; Update update; Issue issue; Present submit;
     internal int SyncInterval=1;
+    long lastWaitTick;
+    // The first DwmFlush is always needed. On divided cadence a slow draw
+    // may already have consumed one or more of the planned refresh periods.
+    internal void PlanWait(double remaining,double refresh){
+        lastWaitTick=SyncInterval>1 && refresh>0
+            ? System.Diagnostics.Stopwatch.GetTimestamp()+
+              (long)((remaining-.45/refresh)*System.Diagnostics.Stopwatch.Frequency):0;
+    }
     [DllImport("dwmapi.dll",ExactSpelling=true)]
     static extern int DwmFlush();
     const int StatusOccluded=0x087A0001, PresentTest=1;
     internal bool Occluded {get; private set;}
+    internal bool CompositorSynced {get; private set;}
+    internal double CompositorWait {get; private set;}
     internal bool ProbeVisibility(){
         if(!Occluded || swap==Nil)return true;
         // A TEST present can only end an idle interval. It never starts one.
@@ -71,11 +81,23 @@ public sealed unsafe partial class Renderer : IDisposable {
         // blit chain's vblank may pace it at 30Hz even on a 120Hz display.
         // Give the frame to DWM immediately, then wait on the compositor's
         // clock. The host already has an absolute timer for the requested cap.
+        CompositorSynced=false;OutputSynced=false;CompositorWait=0;
         int rc=submit(chain,0,flags);
         Occluded=rc==StatusOccluded;
         if(vsync!=0 && rc==0 && !WaitForOutput(SyncInterval)) {
-            for(int i=0;i<SyncInterval;i++) if(DwmFlush()!=0)break;
+            long start=System.Diagnostics.Stopwatch.GetTimestamp();
+            int waited=0;
+            do{
+                if(DwmFlush()!=0)break;
+                waited++;
+                if(waited>=SyncInterval || (lastWaitTick!=0 && System.Diagnostics.Stopwatch.GetTimestamp()>=lastWaitTick)){
+                    CompositorSynced=true;
+                    break;
+                }
+            }while(true);
+            CompositorWait=(System.Diagnostics.Stopwatch.GetTimestamp()-start)/(double)System.Diagnostics.Stopwatch.Frequency;
         }
+        lastWaitTick=0;
         return rc;
     }
     IP last;
@@ -108,6 +130,9 @@ public sealed unsafe partial class Renderer : IDisposable {
             int* sd=stackalloc int[13]; for(int i=0;i<13;i++)sd[i]=0;
             sd[0]=0x15;sd[1]=sd[2]=sd[3]=3;sd[5]=1;sd[6]=1;((float*)sd)[12]=float.MaxValue;
             Check(Method<State>(d,23)(d,sd,out sampler),"Sampler");
+            // Horizontal filtering must straddle the seam of a repeating cloud bank.
+            sd[1]=1; // WRAP U only, CLAMP V/W
+            Check(Method<State>(d,23)(d,sd,out cloudWrap),"Cloud sampler");
             int* bd=stackalloc int[66];for(int i=0;i<66;i++)bd[i]=0;
             for(int i=0;i<8;i++){
                 int* b=bd+2+8*i;b[0]=1;b[1]=2;b[2]=6;b[3]=1;b[4]=2;b[5]=6;b[6]=1;b[7]=15;
@@ -121,6 +146,7 @@ public sealed unsafe partial class Renderer : IDisposable {
             IP p=constant;
             Method<Bind>(c,7)(c,0,1,&p);Method<Bind>(c,16)(c,0,1,&p);
             p=sampler;Method<Bind>(c,10)(c,0,1,&p);
+            p=cloudWrap;Method<Bind>(c,10)(c,1,1,&p);
             p=textures["matte"];bind(c,1,1,&p);
             p=textures["skyline"];bind(c,2,1,&p);
             p=textures["fuji"];bind(c,3,1,&p);
@@ -173,6 +199,6 @@ public sealed unsafe partial class Renderer : IDisposable {
         ReleasePasses();
         foreach(var pair in textures)Marshal.Release(pair.Value);textures.Clear();
         Drop(ref readback);Drop(ref rt);Drop(ref screen);Drop(ref swap);
-        Drop(ref constant);Drop(ref blend);Drop(ref raster);Drop(ref sampler);Drop(ref ps);Drop(ref vs);Drop(ref context);Drop(ref device);
+        Drop(ref constant);Drop(ref blend);Drop(ref raster);Drop(ref cloudWrap);Drop(ref sampler);Drop(ref ps);Drop(ref vs);Drop(ref context);Drop(ref device);
     }
 }

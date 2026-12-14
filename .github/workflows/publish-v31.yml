@@ -1,43 +1,79 @@
-name: Build and verify Mizube 3.1 RC3
+name: Build and verify Mizube release candidate
+run-name: Mizube Desktop · ${{ github.ref_name }}
 
 on:
   push:
-    branches: [mizube/v3.1-rc3]
+    branches: ['mizube/v*-rc*']
   workflow_dispatch:
     inputs:
       publish:
-        description: 'Publish the verified v3.1.0-rc.3 prerelease without changing Latest'
+        description: 'Publish this verified release candidate without changing Latest'
         required: true
         type: boolean
         default: false
 
 permissions: {}
 concurrency:
-  group: mizube-3.1-rc3
+  group: mizube-rc-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
   build:
-    if: github.repository == 'nisen0808-web/mizube-pond-desktop' && github.ref == 'refs/heads/mizube/v3.1-rc3'
+    if: github.repository == 'nisen0808-web/mizube-pond-desktop' && startsWith(github.ref, 'refs/heads/mizube/v')
     runs-on: windows-2025
     timeout-minutes: 20
     permissions:
       contents: read
+    outputs:
+      ref: ${{ steps.rc.outputs.ref }}
+      tag: ${{ steps.rc.outputs.tag }}
+      title: ${{ steps.rc.outputs.title }}
+      source: ${{ steps.rc.outputs.source }}
+      windows: ${{ steps.rc.outputs.windows }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           sparse-checkout: desktop
-      - name: Archive the clean sources and unpack the exact build input
+      - name: Resolve one release identity from AssemblyInformationalVersion
+        id: rc
         shell: python
         run: |
+          import os
+          import re
           from pathlib import Path
+
+          program = Path("desktop/src/Program.cs").read_text(encoding="utf-8-sig")
+          version, = re.findall(r'^\[assembly: AssemblyInformationalVersion\("([^"]+)"\)\]$', program, re.M)
+          match = re.fullmatch(r"([1-9][0-9]*\.(?:0|[1-9][0-9]*))\.(0|[1-9][0-9]*)-rc\.([1-9][0-9]*)", version)
+          if not match:
+              raise ValueError(f"Expected a release candidate version, got {version!r}")
+          series, patch, candidate = match.groups()
+          display = series if patch == "0" else f"{series}.{patch}"
+          ref = f"refs/heads/mizube/v{display}-rc{candidate}"
+          if os.environ["GITHUB_REF"] != ref:
+              raise ValueError(f"Version {version} requires {ref}")
+          stem = f"Mizube_Desktop_{display}_RC{candidate}"
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              print(f"version={version}", file=out)
+              print(f"ref={ref}", file=out)
+              print(f"tag=v{version}", file=out)
+              print(f"title=Mizube Desktop {display} RC{candidate}", file=out)
+              print(f"source={stem}_Source.zip", file=out)
+              print(f"windows={stem}_Windows_x64.zip", file=out)
+      - name: Archive the clean sources and unpack the exact build input
+        shell: python
+        env:
+          SOURCE_ZIP: ${{ steps.rc.outputs.source }}
+        run: |
+          from pathlib import Path
+          import os
           import zipfile
 
           base = Path("desktop")
           dist = Path("dist")
           dist.mkdir()
-          source = dist / "Mizube_Desktop_3.1_RC3_Source.zip"
+          source = dist / os.environ["SOURCE_ZIP"]
           with zipfile.ZipFile(source, "x", zipfile.ZIP_DEFLATED) as archive:
               for item in sorted(base.rglob("*")):
                   path = item.relative_to(base)
@@ -56,6 +92,8 @@ jobs:
       - name: Compile on Windows x64 and run CPU-only regression tests
         shell: pwsh
         working-directory: build
+        env:
+          EXPECTED_VERSION: ${{ steps.rc.outputs.version }}
         run: |
           $ErrorActionPreference = 'Stop'
           $compiler = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
@@ -63,22 +101,25 @@ jobs:
           & .\Build.cmd
           if ($LASTEXITCODE -ne 0) { throw 'Release build failed' }
           $version = (Get-Item -LiteralPath .\Mizube.exe).VersionInfo.ProductVersion
-          if ($version -ne '3.1.0-rc.3') { throw "Unexpected product version $version" }
+          if ($version -cne $env:EXPECTED_VERSION) { throw "Unexpected product version $version" }
           & .\Build.cmd test
           if ($LASTEXITCODE -ne 0) { throw 'Test build failed' }
           & .\qa\CheckCpu.cmd
           if ($LASTEXITCODE -ne 0) { throw 'CPU regression checks failed' }
       - name: Package the new EXE and verify both archives
         shell: python
+        env:
+          WINDOWS_ZIP: ${{ steps.rc.outputs.windows }}
         run: |
           from pathlib import Path
           import hashlib
+          import os
           import struct
           import zipfile
 
           root = Path("build")
           dist = Path("dist")
-          portable = dist / "Mizube_Desktop_3.1_RC3_Windows_x64.zip"
+          portable = dist / os.environ["WINDOWS_ZIP"]
           exe = (root / "Mizube.exe").read_bytes()
           offset, = struct.unpack_from("<I", exe, 60)
           if exe[:2] != b"MZ" or exe[offset:offset + 6] != b"PE\0\0\x64\x86":
@@ -105,7 +146,7 @@ jobs:
           print("".join(checks))
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: mizube-3.1-rc3
+          name: mizube-${{ steps.rc.outputs.tag }}
           path: dist/
           if-no-files-found: error
           compression-level: 0
@@ -121,7 +162,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: mizube-3.1-rc3
+          name: mizube-${{ needs.build.outputs.tag }}
           path: dist
       - name: Check downloaded bytes before signing
         working-directory: dist
@@ -130,16 +171,16 @@ jobs:
         with:
           create-storage-record: false
           subject-path: |
-            dist/Mizube_Desktop_3.1_RC3_Windows_x64.zip
-            dist/Mizube_Desktop_3.1_RC3_Source.zip
+            dist/${{ needs.build.outputs.windows }}
+            dist/${{ needs.build.outputs.source }}
             dist/SHA256SUMS
 
   prerelease:
     if: >-
-      github.ref == 'refs/heads/mizube/v3.1-rc3' &&
+      github.ref == needs.build.outputs.ref &&
       ((github.event_name == 'workflow_dispatch' && inputs.publish) ||
        (github.event_name == 'push' && contains(github.event.head_commit.message, '[publish-rc]')))
-    needs: provenance
+    needs: [build, provenance]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -148,17 +189,21 @@ jobs:
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: mizube-3.1-rc3
+          name: mizube-${{ needs.build.outputs.tag }}
           path: dist
       - name: Publish verified prerelease only when explicitly requested
         working-directory: dist
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          RC_TAG: ${{ needs.build.outputs.tag }}
+          RC_TITLE: ${{ needs.build.outputs.title }}
+          WINDOWS_ZIP: ${{ needs.build.outputs.windows }}
+          SOURCE_ZIP: ${{ needs.build.outputs.source }}
         run: |
           set -euo pipefail
-          tag=v3.1.0-rc.3
-          files=(Mizube_Desktop_3.1_RC3_Windows_x64.zip Mizube_Desktop_3.1_RC3_Source.zip SHA256SUMS)
+          tag="${RC_TAG:?}"
+          files=("${WINDOWS_ZIP:?}" "${SOURCE_ZIP:?}" SHA256SUMS)
           sha256sum --strict -c SHA256SUMS
           for file in "${files[@]}"; do
             for attempt in 1 2 3 4; do
@@ -169,12 +214,12 @@ jobs:
             done
           done
           refs=$(gh api "repos/$GH_REPO/git/matching-refs/tags/$tag")
-          test "$(jq 'length' <<<"$refs")" = 0
+          jq -e --arg tag "refs/tags/$tag" 'all(.[]; .ref != $tag)' <<<"$refs"
           gh release create "$tag" --target "$GITHUB_SHA" --prerelease --draft \
-            --title '水边的电车 · Mizube Desktop 3.1 RC3' \
-            --notes 'Windows 10 / 11 x64 候选版。修复低显存模式的半透明亮点，天空改为按可见范围缓存并供倒影和树叶共用。预览沿用桌面帧率和分频，副屏尝试等待对应输出的垂直消隐，间歇降帧避开列车、甩头和起身抖毛。请先解压到新目录运行 Preview.cmd。首次应用到桌面默认开启登录自启，可在托盘关闭。EXE 未做 Windows 代码签名，两个 ZIP 和 SHA256SUMS 带 GitHub 构建来源证明。'
+            --title "水边的电车 · $RC_TITLE" \
+            --notes 'Windows 10 / 11 x64 候选版。调整主屏帧节奏，支持多个普通窗口拼满工作区时暂停。改进休眠唤醒和显卡恢复，减轻树叶、窗帘、云层和兔兔收爪时的画面跳变。请解压到新目录，先运行 Preview.cmd。首次应用到桌面默认开启登录自启，可在托盘关闭。EXE 未做 Windows 代码签名，两个 ZIP 和 SHA256SUMS 带 GitHub 构建来源证明。'
           gh release upload "$tag" "${files[@]}"
-          draft=$(gh api "repos/$GH_REPO/releases" --jq '.[] | select(.tag_name == "v3.1.0-rc.3" and .draft and .prerelease)')
+          draft=$(gh api "repos/$GH_REPO/releases" | jq -e --arg tag "$tag" '.[] | select(.tag_name == $tag and .draft and .prerelease)')
           test "$(jq '.assets | length' <<<"$draft")" = 3
           for file in "${files[@]}"; do
             digest="sha256:$(sha256sum "$file" | cut -d' ' -f1)"
