@@ -37,7 +37,10 @@ RC4 回归检查
 CoverageTest 检查分屏、缝隙和 4000 组随机矩形。PhaseTest 模拟 96 组半小时时钟轨迹，用于检查正负 50 ppm 漂移。它不模拟真实桌面队列和物理扫描。
 ResumeTest 通过隐藏窗口和模拟消息检查睡眠、锁屏、重连、软件设备重试与暂停期间设备失效。
 Transitions 检查树叶、窗帘、云层和收爪处的相邻像素变化，并检查这些区域还有运动。两种画质都要通过。
-在通过 CheckGpu 后执行 Continuous29.exe --trains，可分别记录四列车经过前后的 2400 帧提交间隔。completed DwmFlush 只统计调用成功，adjusted 是从相邻截止时间估算的微调次数。
+在通过 CheckGpu 后执行 Continuous29.exe --trains，可分别记录四列车经过前后的 2400 帧提交间隔。Continuous29.exe --half 可在 120 Hz 屏幕上检查 60 帧上限。completed DwmFlush 只统计调用成功，adjusted 是从相邻截止时间估算的微调次数。
+可选的 LateWait 在主屏 100–140 Hz 下，模拟提交前处理耗时超出一个刷新周期，对照是否按截止时间缩短分频等待。在 desktop 目录执行以下命令，退出码 2 表示屏幕刷新率不适用。
+  "%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:Mizube.exe /platform:x64 /optimize+ qa\LateWait.cs
+  LateWait.exe
 CheckCpu 还会执行 Bc7Alpha.exe，用独立解码器检查 BC7 模式 4 和 6。遍历六套角色图集、原版及裁剪版的完整 mip 链，若任一 RGB 分量超过透明度，或全透明像素变为非零，则失败。
 预览只读取上限与均匀帧间隔，不按空闲时段降帧。cadence24assert 还会逐帧扫描 900 秒动作周期，确认甩头与起卧抖毛不被降帧。
 执行 CheckGpu 后可单独指定显示器做 31 分钟时钟验证。先用不带参数的 OutputTimingTest.exe 查看当前设备名，再将下一行换成实际副屏名称。
