@@ -747,8 +747,11 @@ public static partial class Host
             renderer.PlanWait(next-clock.Now,refresh);
             Renderer fresh=paused || ending ? null : replacement.TryFrame(renderer,now,
                 preview?win.surface.Handle:layer.Handle,width,height,sample,skyPosition+dt);
-            if(fresh==null)renderer.Draw(sample,skyPosition+dt,true);
-            else{
+            // Attaching a replacement HWND can pump a synchronous suspend.
+            if(fresh==null){
+                if(suspended || ending)return;
+                renderer.Draw(sample,skyPosition+dt,true);
+            }else{
                 var old=renderer;renderer=fresh;old.Dispose();
                 dirty=true;
             }

@@ -1,6 +1,8 @@
 // Compile beside Mizube.exe and run offscreen. No desktop or settings changes.
 using System;
 using System.Drawing;
+using System.Reflection;
+using System.Runtime.InteropServices;
 
 class Transitions {
     static int failures;
@@ -40,10 +42,68 @@ class Transitions {
         r.Draw(7,start+1.0/15,false);r.Capture(b);
         Compare("cloud x="+column,width,new Rectangle(column,0,1,width*3/40),limit);
     }
-    static void StageMotion(Renderer r,string name,Rectangle area,double start,double end){
-        r.Draw(start,7,false);r.Capture(a);
-        r.Draw(end,7,false);r.Capture(b);
-        Compare(name+" motion",7680,area,10,true);
+    // Use the production draw path but isolate a single texture or leg as in
+    // Foot30. No other animation can satisfy the motion check on its behalf.
+    sealed class Isolate : IDisposable {
+        const BindingFlags Private=BindingFlags.Instance|BindingFlags.NonPublic;
+        static FieldInfo Field(string name){return typeof(Renderer).GetField(name,Private);}
+        static readonly FieldInfo issue=Field("issue"),layer=Field("layer"),last=Field("last");
+        delegate void ClearView(IntPtr ctx,IntPtr target,[In,MarshalAs(UnmanagedType.LPArray,SizeConst=4)]float[] rgba);
+        readonly Renderer r;
+        readonly Delegate original;
+        readonly IntPtr context,rt;
+        readonly ClearView clear;
+        readonly float[] joints,zero=new float[4];
+        IntPtr texture;
+        int leg=-1;
+        void Filter(IntPtr ctx,int count,int first){
+            if(leg<0){
+                if((IntPtr)last.GetValue(r)!=texture)return;
+            }else if((int)layer.GetValue(r)!=26 || (int)(joints[10]+2*joints[11])!=leg)return;
+            original.DynamicInvoke(ctx,count,first);
+        }
+        public Isolate(Renderer active){
+            r=active;
+            // Prime the sky before filtering, then hold its clock fixed.
+            r.Draw(0,7,false);
+            context=(IntPtr)Field("context").GetValue(r);
+            rt=(IntPtr)Field("rt").GetValue(r);
+            joints=(float[])Field("skeleton").GetValue(r);
+            IntPtr method=Marshal.ReadIntPtr(Marshal.ReadIntPtr(context),50*IntPtr.Size);
+            clear=(ClearView)Marshal.GetDelegateForFunctionPointer(method,typeof(ClearView));
+            original=(Delegate)issue.GetValue(r);
+            issue.SetValue(r,Delegate.CreateDelegate(issue.FieldType,this,typeof(Isolate).GetMethod("Filter",Private)));
+        }
+        public void Dispose(){issue.SetValue(r,original);}
+        void Draw(double t,byte[] pixels){
+            clear(context,rt,zero);
+            r.Draw(t,7,false);r.Capture(pixels);
+        }
+        public void Texture(string name,Rectangle area,double end){
+            leg=-1;
+            texture=(IntPtr)((System.Collections.IDictionary)Field("textures").GetValue(r))[name];
+            Draw(0,a);Draw(end,b);
+            Compare(name+" motion",7680,area,10,true);
+        }
+        public void Paws(){
+            for(leg=0;leg<4;++leg){
+                // Both poses have all four paws extended. As the dog settles,
+                // each sole moves away from its planted position. Exclude the
+                // shoulders, torso and all shadows from this alpha comparison.
+                Draw(392,a);Draw(398.6,b);
+                int planted=0,settling=0,moved=0;
+                for(int y=1730;y<1810;y++)for(int x=1210;x<1850;x++){
+                    int i=4*(y*7680+x)+3;
+                    bool p=a[i]>=180,q=b[i]>=180;
+                    if(p)planted++;
+                    if(q)settling++;
+                    if(p!=q)moved++;
+                }
+                bool ok=planted>=150 && settling>=150 && moved>=50;
+                Console.WriteLine("{0} paw {1} planted={2} settling={3} moved={4}",ok?"PASS":"FAIL",leg,planted,settling,moved);
+                if(!ok)failures++;
+            }
+        }
     }
     static int Main(){
         Renderer.Panorama=true;
@@ -53,13 +113,14 @@ class Transitions {
                 if(r.Software)throw new Exception("Hardware required to exercise the sky cache");
                 Console.WriteLine("Sky cache requested: "+efficient);
                 Size(r,7680);
-                var leaves=new Rectangle(2180,166,580,327);
+                var leaves=new Rectangle(2230,166,530,327); // exclude gcan2 on the left
                 var curtain=new Rectangle(6652,738,33,75);
                 var legs=new Rectangle(1060,1275,900,600);
-                // A frozen or missing layer must not pass a continuity test.
-                StageMotion(r,"leaves",leaves,0,2);
-                StageMotion(r,"curtain",curtain,0,2);
-                StageMotion(r,"legs",legs,386,392);
+                using(var probe=new Isolate(r)){
+                    probe.Texture("gcan3",leaves,2);
+                    probe.Texture("gdown",curtain,1); // before the student enters at 1.36 s
+                    probe.Paws();
+                }
                 // gcan3 across frames 6, 10 and 5 (including row changes).
                 foreach(double t in new[]{.140652132,6.591988009,9.563168307})
                     Boundary(r,"leaves",leaves,t);

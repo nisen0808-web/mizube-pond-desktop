@@ -49,11 +49,11 @@ public sealed partial class Renderer
         Sprite(second ? "ashade1" : "ashade0", x+40, shadeY,
                sign*(second ? 740 : 670), second ? 250 : 225,
                0.80*visible, rotation*0.5, 0.405, 0.45);
-        int tail = (int)Math.Round(24 + 24*wave);
+        // The 49 poses form an open interval, never interpolate 48 back to 0.
+        double tail=Math.Max(0,Math.Min(48,24+24*wave));
         double sheen = 0.955 + 0.042*Math.Sin(3*q + 0.62*Math.Sin(7*k));
-        Sprite(second ? "akoi1" : "akoi0", x, y, sign*(second ? 478 : 498),
-               second ? 286 : 298, visible*sheen, rotation, 0.5, 0.5,
-               (tail%7)/7.0, (tail/7)/7.0, 1.0/7, 1.0/7);
+        Atlas25(second ? "akoi1" : "akoi0",x,y,sign*(second ? 478 : 498),
+                second ? 286 : 298,rotation,.5,.5,tail,7,7,visible*sheen);
     }
 
     // Side view of a freshwater swimmer. The route and cadence have their

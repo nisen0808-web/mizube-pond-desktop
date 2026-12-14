@@ -18,6 +18,7 @@ Texture2D highCloud : register(t5);
 Texture2D nearCloud : register(t6);
 Texture2D scuds : register(t7);
 Texture2D skyCache : register(t8);
+Texture2D nextSkyCache : register(t9);
 SamplerState linearClamp : register(s0);
 SamplerState cloudWrap : register(s1); // tile horizontally, clamp vertically
 struct Interpolated { float4 pos : SV_Position; float2 uv : TEXCOORD0; float2 world : TEXCOORD1; };
@@ -72,7 +73,8 @@ float3 skyAt(float2 p,float level) {
     float2 mistUV = float2(p.x/3750-phase,uv.y);
     air=over(air,highCloud.SampleLevel(cloudWrap,farUV,level)*.87);
     air=over(air,nearCloud.SampleLevel(cloudWrap,nearUV,level));
-    air=over(air,mountFuji(p,level));
+    // Even on the wider shoulder |dx| >= 1050 is beyond the 385 px fade.
+    [branch] if(abs(p.x-4280)<1050)air=over(air,mountFuji(p,level));
     return over(air,scuds.SampleLevel(cloudWrap,mistUV,level)*.56);
 }
 float dogShade(float2 uv,float2 center,float2 dim){
@@ -811,7 +813,9 @@ float4 SwimPixel(Interpolated i):SV_Target {
 float3 SceneSky(float2 p,float level,bool useCache){
     [branch] if(useCache){
         float2 uv=float2((p.x-pose.x)*pose.y,p.y/576);
-        return skyCache.SampleLevel(linearClamp,uv,max(0,level-pose.z)).rgb;
+        float mip=max(0,level-pose.z);
+        return lerp(skyCache.SampleLevel(linearClamp,uv,mip).rgb,
+                    nextSkyCache.SampleLevel(linearClamp,uv,mip).rgb,pose.w);
     }
     return skyAt(p,level);
 }
@@ -819,6 +823,35 @@ float4 KeyLeaves(float4 leaf,float3 sky,float amount) {
     float3 rgb=leaf.rgb/max(.003,leaf.a);
     float key=smoothstep(.43,.74,rgb.b)*(1-smoothstep(-.03,.115,max(rgb.r,rgb.g)-rgb.b));
     return float4(lerp(leaf.rgb,sky*leaf.a,key*amount),leaf.a);
+}
+// Reconstruct fractional train positions at native scale. Combine the two
+// positive Catmull-Rom weights in the linear sampler. Drop the four small
+// corner products and normalize, preserving DC. No negative lobes on alpha.
+float4 TrainPixel(Interpolated i):SV_Target {
+    ClipStage(i);
+    float2 uv=i.uv;
+    float4 base=paint.SampleLevel(linearClamp,uv,0);
+    float mask=1-matte.SampleLevel(linearClamp,i.world/float2(15360,4320),view.z).g;
+    [branch] if(base.a>0 && mask>0){
+        float2 dim=position.zw*.5;
+        float2 cell=uv*dim-.5;
+        float2 f=frac(cell), center=floor(cell)+.5;
+        float2 a=-.5*f*(1-f)*(1-f);
+        float2 d=-.5*f*f*(1-f);
+        float2 bc=1-a-d;
+        float2 c=f*(.5+f*(2-1.5*f));
+        float2 mid=(center+c/bc)/dim, lo=(center-1)/dim, hi=(center+2)/dim;
+        float4 sum=paint.SampleLevel(linearClamp,mid,0)*(bc.x*bc.y)
+            +paint.SampleLevel(linearClamp,float2(lo.x,mid.y),0)*(a.x*bc.y)
+            +paint.SampleLevel(linearClamp,float2(hi.x,mid.y),0)*(d.x*bc.y)
+            +paint.SampleLevel(linearClamp,float2(mid.x,lo.y),0)*(bc.x*a.y)
+            +paint.SampleLevel(linearClamp,float2(mid.x,hi.y),0)*(bc.x*d.y);
+        // Correct the colour only where the reconstruction is supported by
+        // coverage. Bound the correction and preserve the silhouette exactly.
+        float3 detail=(sum.rgb*base.a-base.rgb*sum.a)/max(sum.a,.25);
+        base.rgb=clamp(base.rgb+clamp(detail,-.04*base.a,.04*base.a),0,base.a);
+    }
+    return base*(mask*frame.y);
 }
 float4 SpritePixel(Interpolated i):SV_Target {
     const float2 size=float2(15360,4320);
@@ -833,12 +866,15 @@ float4 SpritePixel(Interpolated i):SV_Target {
         // each leaf pose independently while sharing one sky lookup.
         float4 a=paint.Sample(linearClamp,uv);
         float4 b=paint.Sample(linearClamp,uv+jointA.xy);
-        if(frame.z==5){
+        [branch] if(frame.z==5 && (a.a+b.a)>0){
             float h=p.x<1750?575:(p.x<5350?955:1110);
             float amount=1-smoothstep(h-20,h+26,p.y);
-            float3 sky=SceneSky(p*.5,view.z,pose.y>0);
-            a=KeyLeaves(a,sky,amount);
-            b=KeyLeaves(b,sky,amount);
+            // KeyLeaves has a zero key below a blue/alpha ratio of .43.
+            [branch] if(amount>0 && (a.b>.43*a.a || b.b>.43*b.a)){
+                float3 sky=SceneSky(p*.5,view.z,pose.y>0);
+                a=KeyLeaves(a,sky,amount);
+                b=KeyLeaves(b,sky,amount);
+            }
         }
         return lerp(a,b,jointA.z)*frame.y;
     }
@@ -875,18 +911,28 @@ float4 SkyPixel(Interpolated i):SV_Target {
     float2 coordSky=float2(pose.x+i.uv.x*pose.y,i.uv.y*576);
     return float4(skyAt(coordSky,view.z),1);
 }
-float4 Ground(Interpolated i,bool useCache){
-    ClipStage(i);
+float4 Ground(Interpolated i,bool useCache,bool nativeScale){
+    // At exactly 7680 x 2160 each undistorted background lookup is
+    // one-to-one. Water displacement still needs fractional sampling.
+    if(!nativeScale)ClipStage(i);
+    int3 pixel=int3(i.pos.xy,0);
     const float2 size=float2(15360,4320);
-    float2 p=i.world;
+    float2 p=nativeScale?i.pos.xy*2:i.world;
     float2 wp=p/size;
     float3 col;
     [branch] if(p.y<1152){
-        float4 land=skyline.SampleLevel(linearClamp,p/float2(15360,1152),view.z);
+        float4 land=nativeScale?skyline.Load(pixel):skyline.SampleLevel(linearClamp,p/float2(15360,1152),view.z);
+        [branch] if(land.a>=1)return float4(land.rgb,1);
+        if(nativeScale && useCache){
+            int3 at=pixel-int3(pose.x,0,0);
+            float3 air=lerp(skyCache.Load(at).rgb,nextSkyCache.Load(at).rgb,pose.w);
+            return float4(over(air,land),1);
+        }
         return float4(over(SceneSky(.5*p,view.z,useCache),land),1);
     }
-    float3 weights=matte.SampleLevel(linearClamp,wp,view.z).rgb;
-    [branch] if(weights.x>.002 && p.y>1920){
+    [branch] if(p.y<=1920)return float4(nativeScale?paint.Load(pixel).rgb:paint.SampleLevel(linearClamp,wp,view.z).rgb,1);
+    float3 weights=nativeScale?matte.Load(pixel).rgb:matte.SampleLevel(linearClamp,wp,view.z).rgb;
+    [branch] if(weights.x>.002){
         float3 w=ripple(p,frame.x);
         float2 v=wp+w.xy*weights.x/size;
         col=paint.SampleLevel(linearClamp,v,view.z).rgb;
@@ -898,19 +944,23 @@ float4 Ground(Interpolated i,bool useCache){
             float2 suv=reflected/float2(7680,576);
             float occ=skyline.SampleLevel(linearClamp,suv,view.z+1.1).a;
             float f=smoothstep(-8,120,reflected.y)*(1-smoothstep(486,575,reflected.y));
-            float3 glints=col-paint.SampleLevel(linearClamp,v,max(3.6,view.z+1)).rgb;
-            float3 sky=SceneSky(reflected,view.z+1.28,useCache);
-            float3 tint=sky*float3(.66,.54,.35)+float3(.0,.277,.53);
-            col=lerp(col,tint+glints*.94,f*(1-occ)*weights.x*(.72+.095*stripe+.06*fine));
+            [branch] if(occ<1 && f>0){
+                float3 glints=col-paint.SampleLevel(linearClamp,v,max(3.6,view.z+1)).rgb;
+                float3 sky=SceneSky(reflected,view.z+1.28,useCache);
+                float3 tint=sky*float3(.66,.54,.35)+float3(.0,.277,.53);
+                col=lerp(col,tint+glints*.94,f*(1-occ)*weights.x*(.72+.095*stripe+.06*fine));
+            }
         }
         float crest=saturate((w.z-.48)*2.45);
         float flicker=sin(.013*p.x+.09*p.y+3*frame.x)+sin(.006*p.x-.07*p.y+frame.x);
         float light=.053*w.z+.125*crest*crest*saturate(flicker-.3);
         col+=weights.x*light*float3(.59,.84,.95);
     } else {
-        col=paint.SampleLevel(linearClamp,wp,view.z).rgb;
+        col=nativeScale?paint.Load(pixel).rgb:paint.SampleLevel(linearClamp,wp,view.z).rgb;
     }
     return float4(col,1);
 }
-float4 BackgroundPixel(Interpolated i):SV_Target { return Ground(i,false); }
-float4 CachedPixel(Interpolated i):SV_Target { return Ground(i,true); }
+float4 BackgroundPixel(Interpolated i):SV_Target { return Ground(i,false,false); }
+float4 CachedPixel(Interpolated i):SV_Target { return Ground(i,true,false); }
+float4 NativePixel(Interpolated i):SV_Target { return Ground(i,false,true); }
+float4 NativeCachedPixel(Interpolated i):SV_Target { return Ground(i,true,true); }

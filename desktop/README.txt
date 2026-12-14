@@ -1,4 +1,4 @@
-﻿Mizube Desktop 3.1 RC4   /   可重建源码与纹理
+﻿Mizube Desktop 3.1 RC5   /   可重建源码与纹理
 
 本包为开发留档。运行成品只需 Mizube.exe。
 本包已包含全部渲染纹理，无需下载第一版或使用第三方开发工具即可重新编译。
@@ -18,14 +18,14 @@ assets 保留 72 张原 PNG。Build.rsp 列出当前使用的 61 张及预编译
 Panel27 和 Continuous29 统计的是窗口帧间隔，无法测量物理面板实际显示的帧数。
 运行前请先阅读 使用说明.txt。
 
-3.1 RC4 编译与验证
+3.1 RC5 编译与验证
 从解压后的源码目录依次执行
   Build.cmd
   Build.cmd test
   qa\CheckCpu.cmd
   qa\CheckGpu.cmd
 
-Build.cmd 先编译 tools\ShaderBuild.cs，再由系统 d3dcompiler_47.dll 生成一个顶点和七个像素着色器。运行时直接加载字节码。PNG 解码最多同时处理三张，上传由渲染器的拥有线程完成。
+Build.cmd 先编译 tools\ShaderBuild.cs，再由系统 d3dcompiler_47.dll 生成一个顶点和十个像素着色器。运行时直接加载字节码。PNG 解码最多同时处理三张，上传由渲染器的拥有线程完成。
 CheckCpu 覆盖 144000 步列车时序、偏好迁移、刷新率分频、间歇调度、动物与室内动作、快捷键和隔离目录内的登录快捷方式。GitHub Windows 构建从源码包解压后执行同样的命令。
 CheckGpu 需要支持 D3D11 和 BC7 的硬件，包含隐藏窗口、离屏时间戳、软件渲染回退和恢复测试。会在内存里同时持有多个渲染器，建议预留至少 3 GiB 可用显存。
 Power31 用真实通知窗口接收模拟会话和电源消息，模拟 Present 返回值。Recovery31 在测试窗口中重建桌面结构，测试设备保留、失效撤销、WARP 恢复和模式切换。
@@ -33,15 +33,18 @@ Graphics31 检查 15 Hz 缓存、可见范围、同帧切换全景、跳转和 1
 Continuous29 跳过 Runner.Start，统计隐藏窗口提交间隔。Pacing30 通过 D3D 时间戳记录离屏耗时，可在秒数后追加 --efficient 或 --bc7。不能从这些数据推断实际耗电、面板显示帧数或所有显卡的性能。
 实际锁屏、熄屏、笔记本供电、异刷新率多屏和驱动重启仍需在对应设备上验收。
 
-RC4 回归检查
+RC5 回归检查
 CoverageTest 检查分屏、缝隙和 4000 组随机矩形。PhaseTest 模拟 96 组半小时时钟轨迹，用于检查正负 50 ppm 漂移。它不模拟真实桌面队列和物理扫描。
 ResumeTest 通过隐藏窗口和模拟消息检查睡眠、锁屏、重连、软件设备重试与暂停期间设备失效。
 Transitions 检查树叶、窗帘、云层和收爪处的相邻像素变化，并检查这些区域还有运动。两种画质都要通过。
 在通过 CheckGpu 后执行 Continuous29.exe --trains，可分别记录四列车经过前后的 2400 帧提交间隔。Continuous29.exe --half 可在 120 Hz 屏幕上检查 60 帧上限。completed DwmFlush 只统计调用成功，adjusted 是从相邻截止时间估算的微调次数。
-可选的 LateWait 在主屏 100–140 Hz 下，模拟提交前处理耗时超出一个刷新周期，对照是否按截止时间缩短分频等待。在 desktop 目录执行以下命令，退出码 2 表示屏幕刷新率不适用。
+LateWait 在 49–241 Hz 主屏上模拟提交前耗时超过一次刷新，分别测试主屏合成等待和指定 DXGI 输出的分频等待。在 desktop 目录执行以下命令，退出码 2 表示屏幕刷新率不适用。
   "%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:Mizube.exe /platform:x64 /optimize+ qa\LateWait.cs
-  LateWait.exe
+  LateWait.exe --native
+执行 CheckGpu 后，用下列命令在同一显卡对比原画与高效模式。测试需要两个不同路径的应用，每种画质预热后交替测试四段场景。数值仅反映离屏 GPU 绘制成本。
+  CompareGpu.exe "C:\Mizube-RC4\Mizube.exe" ".\Mizube.exe" 7
 CheckCpu 还会执行 Bc7Alpha.exe，用独立解码器检查 BC7 模式 4 和 6。遍历六套角色图集、原版及裁剪版的完整 mip 链，若任一 RGB 分量超过透明度，或全透明像素变为非零，则失败。
+RC5 为 7680 × 2160 使用一对一底图采样。高效模式保留当前及下一张天空关键帧，各有三级 mip，横向预留倒影采样余量。跳转时重算两个端点。Graphics31 固定舞台时间，检查插值、跨周回绕、跳转复现与天空误差。
 预览只读取上限与均匀帧间隔，不按空闲时段降帧。cadence24assert 还会逐帧扫描 900 秒动作周期，确认甩头与起卧抖毛不被降帧。
 执行 CheckGpu 后可单独指定显示器做 31 分钟时钟验证。先用不带参数的 OutputTimingTest.exe 查看当前设备名，再将下一行换成实际副屏名称。
   OutputTimingTest.exe 3 --draw --present
@@ -51,8 +54,8 @@ CheckCpu 还会执行 Bc7Alpha.exe，用独立解码器检查 BC7 模式 4 和 6
   Pacing30.exe Mizube.exe 380 6 --efficient --screen 1920 1080 60
   qa\DeltaGpu.cmd "C:\Mizube-RC3\Mizube.exe" 6
   Pacing30.exe Mizube.exe 380 24 --efficient --screen 7680 2160 120
-  python qa\CompareFrames.py "C:\Mizube-RC4-rebuild\Check.exe"
-最后一行用 Python 3 比较两次 Build.cmd test 产生的程序，对三种分辨率各抽取 20 个时间点。此项要求画面完全相同，适合比较同一版本的两次构建。RC4 有意调整了部分绘制结果，和 RC3 的差异请用 Transitions 检查。OutputTimingTest 在读屏幕尺寸前启用与主程序相同的逐显示器 DPI 感知。
+  python qa\CompareFrames.py "C:\Mizube-RC5-rebuild\Check.exe"
+最后一行用 Python 3 比较两次 Build.cmd test 产生的程序，对三种分辨率各抽取 20 个时间点。此项要求画面完全相同，适合比较同一版本的两次构建。跨版本时，改用 Transitions 检查运动边界、Graphics31 检查天空采样。OutputTimingTest 在读屏幕尺寸前启用与主程序相同的逐显示器 DPI 感知。
 
 可选渲染模式
   Mizube.exe --preview
@@ -66,6 +69,7 @@ CheckCpu 还会执行 Bc7Alpha.exe，用独立解码器检查 BC7 模式 4 和 6
 当前用户登录
 AutoLaunch.cs 使用 Windows Shell 的快捷方式接口。首次成功挂载后为当前用户创建 Mizube Desktop.lnk，参数 --login。
 在本地应用数据目录的 Mizube Desktop 文件夹中保留 login-configured.v1，用来记住已做过选择。
+RC5 对自启快捷方式的描述加入版本，新版可识别旧版。自动迁移跳过更新的版本。RC4 及以前会保留带版本的链接，回退时请先在 RC5 禁用再在目标版本启用。
 用户删除快捷方式后，手动运行也不会重新启用。托盘选项或 --enable-startup 可显式重新打开。
 可用以下命令在 qa 测试目录检查快捷方式的创建、移动、冲突、禁用、重复登录等行为。
   "%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /platform:x64 /codepage:65001 /r:Mizube.exe /r:System.Windows.Forms.dll /out:StartupCheck.exe qa\StartupCheck.cs

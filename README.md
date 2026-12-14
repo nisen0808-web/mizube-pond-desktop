@@ -1,16 +1,18 @@
-# 水边的电车 · Mizube Desktop 3.1 RC4
+# 水边的电车 · Mizube Desktop 3.1 RC5
 
 ![水边的电车，富士山下的水塘和列车](https://raw.githubusercontent.com/nisen0808-web/mizube-pond-desktop/v3.0.0/releases/v3.0.0/pond.png)
 
 Windows 10 / 11 x64 动态桌面，原画为 7680 × 2160。程序离线运行，四列车每五分钟循环。
 
-[下载 3.1 RC4 候选版](https://github.com/nisen0808-web/mizube-pond-desktop/releases/tag/v3.1.0-rc.4) · [3.0 正式版](https://github.com/nisen0808-web/mizube-pond-desktop/releases/tag/v3.0.0) · [完整操作说明](desktop/使用说明.txt) · [早期版本与制作素材](https://github.com/nisen0808-web/mizube-pond-desktop/tree/archive-legacy-v3)
+[候选版与正式版下载](https://github.com/nisen0808-web/mizube-pond-desktop/releases) · [3.0 正式版](https://github.com/nisen0808-web/mizube-pond-desktop/releases/tag/v3.0.0) · [完整操作说明](desktop/使用说明.txt) · [早期版本与制作素材](https://github.com/nisen0808-web/mizube-pond-desktop/tree/archive-legacy-v3)
 
 ## 先预览
 
 将 Windows x64 ZIP 解压到新目录，双击 `Preview.cmd`。按 1 至 4 看列车，按 7 看雪纳瑞起身，Esc 退出。单独预览不会替换桌面或修改登录项。
 
-退出旧版后，双击 `Mizube.exe` 或在预览中点「设为桌面」。首次成功应用时默认开启当前用户登录自启，可以在托盘关闭。运行 `Restore.cmd` 可结束当前桌面。需要回到 [RC3](https://github.com/nisen0808-web/mizube-pond-desktop/releases/tag/v3.1.0-rc.3)、[RC2](https://github.com/nisen0808-web/mizube-pond-desktop/releases/tag/v3.1.0-rc.2) 或 3.0 时，在原目录重新运行旧版，并核对自启选项。
+退出旧版后，双击 `Mizube.exe` 或在预览中点「设为桌面」。首次成功应用时默认开启当前用户登录自启，可以在托盘关闭。运行 `Restore.cmd` 可结束当前桌面。
+
+RC5 的登录项带有版本信息。直接运行旧版时，旧版可能提示已有同名快捷方式并保留它。要恢复 [RC4](https://github.com/nisen0808-web/mizube-pond-desktop/releases/tag/v3.1.0-rc.4) 或更早版本的登录启动，请先运行 RC5 的 `DisableStartup.cmd`，再退出 RC5，在目标目录运行旧版并开启自启。
 
 ## 3.1 的主要变化
 
@@ -23,7 +25,7 @@ Windows 10 / 11 x64 动态桌面，原画为 7680 × 2160。程序离线运行�
 | 预览入口 | 渲染方式 | 注意事项 |
 | --- | --- | --- |
 | `Preview.cmd` | 原画，逐帧绘制天空 | 默认推荐 |
-| `Preview-Efficient.cmd` | 15 Hz 可见天空缓存、倒影及叶片复用、裁剪六套图集 | 云层与局部采样有细微差别 |
+| `Preview-Efficient.cmd` | 天空每秒 15 张关键帧，逐帧插值供背景、倒影和树叶复用，裁剪六套图集 | 云层与局部采样有细微差别 |
 | `Preview-LowMemory.cmd` | 高效模式再加六张图集的 BC7 压缩 | 有损，局部边缘色差更明显，不支持时回退 |
 
 ## 构建和验证
@@ -40,10 +42,31 @@ qa\CheckGpu.cmd
 [Windows 构建工作流](.github/workflows/publish-v31.yml) 从同次提交的干净源码包编译，运行 CPU 检查，核对 ZIP、生成构建来源证明并在发布前验证。显卡检查在本机单独运行。EXE 未做 Windows 代码签名。安装 GitHub CLI 后可以验证下载的 Windows 包。
 
 ```sh
-gh attestation verify Mizube_Desktop_3.1_RC3_Windows_x64.zip --repo nisen0808-web/mizube-pond-desktop --signer-workflow nisen0808-web/mizube-pond-desktop/.github/workflows/publish-v31.yml
+gh attestation verify Mizube_Desktop_3.1_RC5_Windows_x64.zip --repo nisen0808-web/mizube-pond-desktop --signer-workflow nisen0808-web/mizube-pond-desktop/.github/workflows/publish-v31.yml
 ```
 
-## RC4 实测与验证范围
+## RC5 的改动
+
+- 7680 × 2160 直接读取未形变的原生底图像素。其他尺寸仍保留连续纹理采样，水面位移继续在亚像素位置取样。山体、天空和倒影完全被遮住时跳过相应计算。
+- 原生和放大显示时，硬件渲染对列车使用五次采样的近似三次插值，限制边沿色差，保留原有透明轮廓。鱼尾和三位田间人物在相邻姿势间混合，素材、路线和时长不变。
+- 高效模式同时保存当前和下一张天空，跳转时同时重建两端。7680 × 2160 时保留左右各 64 像素供水面采样。两张三级纹理理论合计约 45 MiB，比 RC4 多约 22.5 MiB。原画模式不分配这两张图。
+- 准备切回显卡时遇到暂停或遮挡，成功准备但未使用的设备会释放，从原尝试开始满 2 秒后即可在播放时重试。硬件创建失败仍保留约 45 秒间隔。副屏按本帧剩余时间缩短额外等待，至少等待一次刷新。
+
+### RC4 与 RC5 的同机对照
+
+GeForce RTX 4070，7680 × 2160。用 `qa/CompareGpu.cs` 同时加载两次本机构建。每版先预热 480 帧，再按 RC4、RC5、RC5、RC4 的顺序做 7 轮交替测试。每轮从第 7、152、47、392 秒开始，各取 120 帧，动画步长为 1/120 秒。下表为离屏 GPU 时间中位数，降幅按各轮成对计算后取中位数。不能从这些结果推断整机耗电或面板帧率。
+
+| 模式 | RC4 每帧 | RC5 每帧 | 配对降幅 |
+| --- | ---: | ---: | ---: |
+| 原画 | 0.6839 ms | 0.5238 ms | 23.40% |
+| 高效 | 0.5271 ms | 0.5007 ms | 4.94% |
+
+- 原画模式下，四列车分别连续提交 2,400 帧，每段平均 119.99 FPS，最长间隔依次为 9.53、9.59、9.40、9.43 ms。9,600 帧中没有超过 12.5 ms 的间隔。测试使用隐藏窗口。
+- 对高效模式固定舞台时间，取 4 个天空关键帧区间的第 7/8 处，与逐帧原画的顶部 576 行对照。使用前一张关键帧时，RGB 绝对误差总和为 1,768,304，逐帧插值后为 412,783。该结果仅衡量这四次天空采样。跳转回来后画面逐字节一致。
+- 44 项运动与边界检查通过。原始 PNG 未修改。BC7 仍为可选功能，六套图集两种布局的全部 mip 共检查 206,098,731 像素，未发现颜色超过透明度或全透明像素变为非零。
+- `LateWait.exe --native` 在同一块屏幕上模拟提交前耗时 1.27 次刷新。指定输出路径的二分频间隔中位数由 25.00 降至 16.66 ms，四分频由 41.67 降至 33.33 ms。未在真实异刷新率双屏上复测。休眠和设备丢失采用模拟事件，未重启驱动。
+
+## 历史对照 · RC4 实测与验证范围
 
 主屏在均匀帧间隔模式下只采用有效的 DwmFlush 返回值，连续稳定的刷新信号可校正初始偏差。单次校正最多是帧周期的 0.1%，避免把唤醒抖动直接传给动画。固定上限和副屏保留独立路径。PhaseTest 用正负 50 ppm 和模拟抖动跑了 96 组半小时轨迹，最大相位误差为一帧的 0.263%。另测 10 组带初始偏移的恢复轨迹。以上是模型结果。
 

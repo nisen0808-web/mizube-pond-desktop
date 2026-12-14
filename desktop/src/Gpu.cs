@@ -52,7 +52,7 @@ public sealed unsafe partial class Renderer : IDisposable {
     int width,height;
     static readonly IP Nil=IP.Zero;
     Dictionary<string,IP> textures=new Dictionary<string,IP>(StringComparer.Ordinal);
-    Bind bind; Update update; Issue issue; Present submit;
+    Bind bind; Update update; Issue issue; Present submit; SetBlend setBlend;
     internal int SyncInterval=1;
     long lastWaitTick;
     // The first DwmFlush is always needed. On divided cadence a slow draw
@@ -154,7 +154,8 @@ public sealed unsafe partial class Renderer : IDisposable {
             p=textures["horizon"];bind(c,5,1,&p);
             p=textures["banks"];bind(c,6,1,&p);
             p=textures["scuds"];bind(c,7,1,&p);
-            Method<SetBlend>(c,35)(c,blend,null,0xffffffffu);
+            setBlend=Method<SetBlend>(c,35);
+            setBlend(c,blend,null,0xffffffffu);
             Method<Use>(c,43)(c,raster);
             Method<Topology>(c,24)(c,5);
             Resize(w,h);

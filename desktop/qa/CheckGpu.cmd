@@ -4,7 +4,7 @@ cd /d "%~dp0.."
 set "csc=%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
 if not exist Mizube.exe exit /b 1
 if not exist Check.exe exit /b 1
-for %%i in (Power31 ResumeTest Transitions Atlas31 Recovery31 OutputTimingTest Graphics31 Bc7Test cadence24assert Continuous29 Pacing30) do (
+for %%i in (Power31 ResumeTest Transitions Atlas31 Recovery31 OutputTimingTest Graphics31 Bc7Test cadence24assert Continuous29 Pacing30 LateWait CompareGpu) do (
     "%csc%" /nologo /unsafe /optimize+ /platform:x64 /codepage:65001 /r:Mizube.exe /r:System.Drawing.dll /r:System.Windows.Forms.dll /out:%%i.exe qa\%%i.cs || exit /b 1
 )
 cadence24assert.exe || exit /b 1

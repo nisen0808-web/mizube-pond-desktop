@@ -30,7 +30,8 @@ class ShaderBuild {
         try{
             byte[] input=File.ReadAllBytes("src/Scene.hlsl");
             using(var writer=new BinaryWriter(File.Create("obj/Scene.shaders"))){
-                foreach(string name in new[]{"Vertex","SpritePixel","BackgroundPixel","CachedPixel","SkyPixel","PupPixel","SwimPixel","ShorePixel"})
+                foreach(string name in new[]{"Vertex","SpritePixel","BackgroundPixel","CachedPixel","NativePixel","NativeCachedPixel",
+                                            "SkyPixel","PupPixel","SwimPixel","ShorePixel","TrainPixel"})
                     Compile(writer,input,name);
             }
             return 0;

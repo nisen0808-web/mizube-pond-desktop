@@ -3,7 +3,10 @@
 using System;
 using System.IO;
 using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Runtime.InteropServices.ComTypes;
 using System.Security.Principal;
+using System.Text;
 using System.Threading;
 using System.Windows.Forms;
 class StartupCheck {
@@ -18,7 +21,102 @@ class StartupCheck {
         return Activator.CreateInstance(type,any,null,new object[]{Path.Combine(root,"启动 项"),Path.Combine(root,"偏好"),exe},null);
     }
     static void Check(bool ok,string name){if(!ok)throw new Exception(name);Console.WriteLine("PASS "+name);}
-    static void Run(string root) {
+    // Change only the identifying fields of an isolated shortcut to simulate
+    // an earlier or later version. No installed copy of that version is needed.
+    [ComImport,Guid("00021401-0000-0000-C000-000000000046")]
+    class ShellLink {}
+    [ComImport,Guid("000214F9-0000-0000-C000-000000000046"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface Link {
+        void GetPath([Out,MarshalAs(UnmanagedType.LPWStr)]StringBuilder s,int n,IntPtr data,uint flags);
+        void GetIDList(out IntPtr list);
+        void SetIDList(IntPtr list);
+        void GetDescription([Out,MarshalAs(UnmanagedType.LPWStr)]StringBuilder s,int n);
+        void SetDescription([MarshalAs(UnmanagedType.LPWStr)]string value);
+        void GetWorkingDirectory([Out,MarshalAs(UnmanagedType.LPWStr)]StringBuilder s,int n);
+        void SetWorkingDirectory([MarshalAs(UnmanagedType.LPWStr)]string value);
+        void GetArguments([Out,MarshalAs(UnmanagedType.LPWStr)]StringBuilder s,int n);
+        void SetArguments([MarshalAs(UnmanagedType.LPWStr)]string value);
+    }
+    static string Description(string file,string set=null,string args=null){
+        var link=(Link)new ShellLink();
+        try{
+            var store=(IPersistFile)link;
+            store.Load(file,0);
+            if(set!=null){
+                link.SetDescription(set);
+                link.SetArguments(args??"--login");
+                store.Save(file,true);
+            }
+            var desc=new StringBuilder(512);
+            link.GetDescription(desc,desc.Capacity);
+            return desc.ToString();
+        }finally{Marshal.FinalReleaseComObject(link);}
+    }
+    static string Bytes(string path){return Convert.ToBase64String(File.ReadAllBytes(path));}
+    static void Unknown(object unit,string link,string test) {
+        string before=Bytes(link);
+        Check(Read(unit)=="Other","unknown "+test);
+        int rejected=0;
+        for(int i=0;i<3;i++){
+            try{if(i==0)Call(unit,"ConfigureDefault");else Call(unit,"Set",i==1);}
+            catch(TargetInvocationException e){if(!(e.InnerException is IOException))throw;++rejected;}
+        }
+        Check(rejected==3 && Bytes(link)==before,"preserved "+test);
+    }
+    static void Versions(string root,string link,object old,object current){
+        const string legacy="Mizube Desktop | 水边的电车 | 登录后启动";
+        const string prefix=legacy+" | v";
+        var version=(AssemblyInformationalVersionAttribute)Attribute.GetCustomAttribute(
+            typeof(Host).Assembly,typeof(AssemblyInformationalVersionAttribute));
+        string owner=prefix+version.InformationalVersion;
+        Check(Description(link)==owner,"versioned description blocks the exact legacy owner check");
+        string backup=Path.Combine(root,"原始备份.lnk");
+        Description(link,legacy);
+        File.Copy(link,backup);
+        string original=Bytes(backup);
+        Check(Read(current)=="Current"&&(bool)Call(current,"ConfigureDefault")&&Description(link)==owner,
+              "in-place update stamps legacy shortcut");
+        Call(old,"SaveTo",link);
+        Description(link,legacy);
+        Check(Read(current)=="Moved"&&(bool)Call(current,"ConfigureDefault")&&Read(current)=="Current"&&
+              Description(link)==owner,"legacy shortcut at another path migrated");
+        File.Copy(backup,link,true);
+        Check(Read(current)=="Current"&&(bool)Call(current,"ConfigureDefault")&&Description(link)==owner&&
+              Bytes(backup)==original,"restored legacy shortcut upgraded, backup preserved");
+        var order=type.GetMethod("ReleaseOrder",BindingFlags.Static|BindingFlags.NonPublic);
+        Func<string,Version> rank=delegate(string v){return (Version)order.Invoke(null,new object[]{v});};
+        Check(rank("3.1.0-rc.9")<rank("3.1.0-rc.10")&&rank("3.1.0-rc.10")<rank("3.1.0")&&
+              rank("3.1.0")<rank("3.1.1-rc.1"),"numeric RC, final and next-patch ordering");
+        Call(old,"SaveTo",link);
+        Description(link,prefix+"2.0.0");
+        Check((bool)Call(current,"ConfigureDefault")&&Read(current)=="Current","upgrade older versioned shortcut");
+        foreach(object target in new[]{current,old}){
+            Call(target,"SaveTo",link);
+            Description(link,prefix+"99.0.0-rc.1");
+            string before=Bytes(link);
+            Check(Read(current)=="Newer"&&!(bool)Call(current,"ConfigureDefault")&&Bytes(link)==before,
+                  "newer link protected automatically, same path="+(target==current));
+            Call(current,"Set",true);
+            Check(Read(current)=="Current"&&Description(link)==owner,"explicit version selection");
+        }
+        Description(link,prefix+"99.0.0");
+        Call(current,"Set",false);
+        Check(!File.Exists(link)&&!(bool)Call(current,"ConfigureDefault"),"explicit disable of newer link stays off");
+        Call(current,"Set",true);
+        foreach(string suffix in new[]{"3.1.0-rc.0","3.1.0-rc.05","3.1.0-rc.6 test","unknown"}){
+            Description(link,prefix+suffix);
+            Unknown(current,link,"malformed version "+suffix);
+        }
+        Description(link,owner,"--preview");
+        Unknown(current,link,"unexpected arguments");
+        Description(link,"Another application");
+        Unknown(current,link,"foreign description");
+        Call(Fixture(root,typeof(StartupCheck).Assembly.Location),"SaveTo",link);
+        Unknown(current,link,"foreign executable");
+        Call(current,"SaveTo",link);
+        Check(Directory.GetFiles(Path.GetDirectoryName(link)).Length==1,"one startup link after migrations");
+    }
+    static void Run(string root,bool linksOnly) {
         string exe=Path.Combine(root,"水边的电车 3.1","Mizube.exe");
         Directory.CreateDirectory(Path.GetDirectoryName(exe));
         File.Copy(typeof(StartupCheck).Assembly.Location,exe);
@@ -38,6 +136,7 @@ class StartupCheck {
         object upgrade=Fixture(root,moved);
         Check(Read(upgrade)=="Moved","moved program detected");
         Check((bool)Call(upgrade,"ConfigureDefault")&&Read(upgrade)=="Current"&&Directory.GetFiles(Path.GetDirectoryName(lnk)).Length==1,"path update, single shortcut");
+        Versions(root,lnk,unit,upgrade);
         Call(upgrade,"Set",false);
         Check(!File.Exists(lnk)&&!(bool)Call(Fixture(root,moved),"ConfigureDefault"),"off stays off after next launch");
         Call(upgrade,"Set",true);
@@ -56,6 +155,7 @@ class StartupCheck {
         bool fail=false;
         try{Call(blocked,"Set",true);}catch(TargetInvocationException){fail=true;}
         Check(fail&&File.ReadAllText(raw)=="preserved","unavailable startup folder leaves data alone");
+        if(linksOnly)return;
         string key=@"Local\Mizube.FourTrains."+WindowsIdentity.GetCurrent().User.Value;
         bool created;
         using(var stop=new EventWaitHandle(false,EventResetMode.ManualReset,key+".stop",out created)){
@@ -75,9 +175,9 @@ class StartupCheck {
             }
         }
     }
-    [STAThread]static int Main(){
+    [STAThread]static int Main(string[] args){
         string root=Path.GetFullPath(Path.Combine("qa","login26-"+Guid.NewGuid().ToString("N")));
-        try{Run(root);return 0;}
+        try{Run(root,Array.IndexOf(args,"--links-only")>=0);return 0;}
         catch(Exception ex){while(ex!=null){Console.Error.WriteLine(ex.GetType()+" "+ex.Message);ex=ex.InnerException;}return 1;}
         finally{if(Directory.Exists(root)&&Path.GetFileName(root).StartsWith("login26-")&&Path.GetDirectoryName(root)==Path.GetFullPath("qa"))Directory.Delete(root,true);}
     }

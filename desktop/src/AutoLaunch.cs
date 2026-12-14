@@ -1,5 +1,7 @@
 using System;
+using System.Globalization;
 using System.IO;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.ComTypes;
 using System.Text;
@@ -12,8 +14,21 @@ internal sealed class AutoLaunch
 {
     internal const string Argument="--login";
     internal const string FileTitle="Mizube Desktop.lnk";
-    const string Owner="Mizube Desktop | 水边的电车 | 登录后启动";
-    internal enum State { Missing, Current, Moved, Other }
+    // RC2–RC4 compare the whole description. A versioned description keeps
+    // their automatic path repair from taking back a newer login shortcut.
+    const string LegacyOwner="Mizube Desktop | 水边的电车 | 登录后启动";
+    const string Prefix=LegacyOwner+" | v";
+    static readonly string Release=((AssemblyInformationalVersionAttribute)
+        Attribute.GetCustomAttribute(typeof(AutoLaunch).Assembly,typeof(AssemblyInformationalVersionAttribute))).InformationalVersion;
+    static readonly string Owner=Prefix+Release;
+    internal enum State { Missing, Current, Moved, Other, Newer }
+    struct Entry {
+        public State state;
+        public string owner,target;
+        public bool Matches(Entry other) {
+            return state==other.state && owner==other.owner && target==other.target;
+        }
+    }
     internal readonly string Shortcut,Marker;
     readonly string path;
     internal static AutoLaunch CurrentUser() {
@@ -55,9 +70,25 @@ internal sealed class AutoLaunch
         void SetPath([MarshalAs(UnmanagedType.LPWStr)]string value);
     }
     static bool Same(string a,string b){return String.Equals(a,b,StringComparison.OrdinalIgnoreCase);}
-    State Inspect(string file) {
-        if(!File.Exists(file))return State.Missing;
-        if((File.GetAttributes(file)&FileAttributes.ReparsePoint)!=0)return State.Other;
+    // A final release follows every RC of the same major.minor.patch.
+    // Reject unrecognised formats rather than guessing who owns the link.
+    static Version ReleaseOrder(string value) {
+        int cut=value.IndexOf("-rc.",StringComparison.Ordinal);
+        string core=cut<0?value:value.Substring(0,cut);
+        Version v;
+        if(!Version.TryParse(core,out v)||v.Build<0||v.Revision>=0||v.ToString()!=core)return null;
+        int revision=Int32.MaxValue;
+        if(cut>=0) {
+            string suffix=value.Substring(cut+4);
+            if(!Int32.TryParse(suffix,NumberStyles.None,CultureInfo.InvariantCulture,out revision)||
+               revision<1||revision==Int32.MaxValue||revision.ToString(CultureInfo.InvariantCulture)!=suffix)return null;
+        }
+        return new Version(v.Major,v.Minor,v.Build,revision);
+    }
+    Entry Inspect(string file) {
+        if(!File.Exists(file))return new Entry{state=State.Missing};
+        var unknown=new Entry{state=State.Other};
+        if((File.GetAttributes(file)&FileAttributes.ReparsePoint)!=0)return unknown;
         var link=(Link)new ShellLink();
         try {
             ((IPersistFile)link).Load(file,0);
@@ -67,11 +98,19 @@ internal sealed class AutoLaunch
             link.GetDescription(desc,desc.Capacity);
             link.GetArguments(args,args.Capacity);
             link.GetPath(target,target.Capacity,IntPtr.Zero,4);
-            if(desc.ToString()!=Owner || args.ToString()!=Argument)return State.Other;
-            return Same(target.ToString(),path)?State.Current:State.Moved;
+            string description=desc.ToString(),exe=target.ToString();
+            if(args.ToString()!=Argument || String.IsNullOrEmpty(exe) ||
+               (!Same(exe,path)&&!Same(Path.GetFileName(exe),"Mizube.exe")))return unknown;
+            var found=new Entry{owner=description,target=exe,state=Same(exe,path)?State.Current:State.Moved};
+            if(description==LegacyOwner || description==Owner)return found;
+            if(!description.StartsWith(Prefix,StringComparison.Ordinal))return unknown;
+            Version installed=ReleaseOrder(description.Substring(Prefix.Length)),current=ReleaseOrder(Release);
+            if(installed==null || current==null)return unknown;
+            if(installed>current)found.state=State.Newer;
+            return found;
         } finally {Marshal.FinalReleaseComObject(link);}
     }
-    internal State Read(){return Inspect(Shortcut);}
+    internal State Read(){return Inspect(Shortcut).state;}
     void Remember() {
         if(File.Exists(Marker))return;
         Directory.CreateDirectory(Path.GetDirectoryName(Marker));
@@ -89,38 +128,38 @@ internal sealed class AutoLaunch
             ((IPersistFile)link).Save(file,true);
         }finally{Marshal.FinalReleaseComObject(link);}
     }
-    internal bool ConfigureDefault() {
-        State state=Read();
-        if(state==State.Missing && File.Exists(Marker))return false;
-        if(state==State.Current){Remember();return false;}
-        Set(true);
-        return true;
-    }
-    internal void Set(bool enabled) {
-        State before=Read();
-        if(before==State.Other)throw new IOException("启动文件夹中已有同名的其他快捷方式，已保留原文件。");
+    internal bool ConfigureDefault(){return Apply(true,true);}
+    internal void Set(bool enabled){Apply(enabled,false);}
+    bool Apply(bool enabled,bool automatic) {
+        Entry before=Inspect(Shortcut);
+        if(automatic && (before.state==State.Newer ||
+            (before.state==State.Missing && File.Exists(Marker))))return false;
+        if(before.state==State.Other)throw new IOException("启动文件夹中已有同名的其他快捷方式，已保留原文件。");
         if(!enabled) {
             Remember();
-            if(before!=State.Missing && Read()==before)File.Delete(Shortcut);
+            if(before.state!=State.Missing && before.Matches(Inspect(Shortcut)))File.Delete(Shortcut);
             if(Read()!=State.Missing)throw new IOException("未能关闭登录自启动。");
-            return;
+            return false;
         }
         if(!File.Exists(path))throw new FileNotFoundException("请先将程序解压到固定文件夹。",path);
-        if(before!=State.Current) {
-            string folder=Path.GetDirectoryName(Shortcut);
-            Directory.CreateDirectory(folder);
-            string pending=Path.Combine(folder,"Mizube-"+Guid.NewGuid().ToString("N")+".tmp");
-            try {
-                SaveTo(pending);
-                if(Inspect(pending)!=State.Current)throw new IOException("无法验证启动快捷方式。");
-                if(before==State.Missing) File.Move(pending,Shortcut);
-                else {
-                    if(Read()!=State.Moved)throw new IOException("启动设置已变化，请重新打开菜单。");
-                    File.Replace(pending,Shortcut,null);
-                }
-            }finally{if(File.Exists(pending))File.Delete(pending);}
-        }
-        if(Read()!=State.Current)throw new IOException("未能保存登录自启动设置。");
+        // Migrate even a legacy shortcut already pointing to this path.
+        // This also covers an in-place update of the portable executable.
+        if(before.state==State.Current && before.owner==Owner){Remember();return false;}
+        string folder=Path.GetDirectoryName(Shortcut);
+        Directory.CreateDirectory(folder);
+        string pending=Path.Combine(folder,"Mizube-"+Guid.NewGuid().ToString("N")+".tmp");
+        try {
+            SaveTo(pending);
+            Entry saved=Inspect(pending);
+            if(saved.state!=State.Current || saved.owner!=Owner)throw new IOException("无法验证启动快捷方式。");
+            if(before.state==State.Missing) File.Move(pending,Shortcut);
+            else {
+                if(!before.Matches(Inspect(Shortcut)))throw new IOException("启动设置已变化，请重新打开菜单。");
+                File.Replace(pending,Shortcut,null);
+            }
+            if(!saved.Matches(Inspect(Shortcut)))throw new IOException("未能保存登录自启动设置。");
+        }finally{if(File.Exists(pending))File.Delete(pending);}
         Remember();
+        return true;
     }
 }

@@ -68,6 +68,78 @@ class ResumeTest {
         }
         throw new TimeoutException("device preparation");
     }
+    static Renderer Frame(object queue,Renderer active,double t,Panel view){
+        return (Renderer)Call(queue,"TryFrame",active,t,view.Handle,512,144,2d,2d);
+    }
+    static void InterruptedRetries(object run,object queue,Renderer warp,Panel view){
+        // Pausing with a ready device must release it, but not cost 45 seconds.
+        Frame(queue,warp,45,view);
+        Check((double)Get(queue,"due")==90,"started on original deadline");
+        WaitForWorker(queue);
+        var ready=(Renderer)Get(queue,"ready");
+        Check(ready!=null && !ready.Software,"hardware candidate prepared");
+        Call(run,"Suspend",true);
+        Check(Get(queue,"ready")==null && (IntPtr)Get(ready,"device")==IntPtr.Zero &&
+              (double)Get(queue,"due")==47,"discard ready candidate, short retry");
+        Call(run,"Suspend",false);
+        for(int i=1;i<20;i++){
+            Call(run,"Toggle");Call(run,"Toggle");
+            Frame(queue,warp,45+.1*i,view);
+            Check((double)Get(queue,"due")==47 && !(bool)Get(queue,"working") && Get(queue,"ready")==null,
+                  "resume churn neither reloads textures nor slides deadline");
+        }
+
+        // Hold the worker at the queue boundary until the pause arrives.
+        lock(Get(queue,"gate")){
+            Frame(queue,warp,47,view);
+            Check((bool)Get(queue,"working"),"queued retry");
+            Call(run,"Toggle");
+        }
+        WaitForWorker(queue);
+        Check(Get(queue,"ready")==null && (double)Get(queue,"due")==49,"cancel before construction");
+        Call(run,"Toggle");
+
+        // Replay a real offscreen device at the completion boundary to force
+        // a pause during construction without depending on driver speed.
+        Frame(queue,warp,49,view);
+        WaitForWorker(queue);
+        var late=(Renderer)Get(queue,"ready");
+        Check(late!=null && !late.Software,"offscreen retry");
+        int ticket=(int)Get(queue,"generation");
+        Set(queue,"ready",null);Set(queue,"working",true);
+        Call(run,"Suspend",true);
+        Call(queue,"Complete",ticket,late);
+        Check(!(bool)Get(queue,"working") && Get(queue,"ready")==null && (IntPtr)Get(late,"device")==IntPtr.Zero &&
+              (double)Get(queue,"due")==51,"release interrupted load before retrying");
+        Call(run,"Suspend",false);
+
+        // Simulate a failed hardware-only construction overlapping a pause.
+        // The failure must retain the full backoff even after further pauses.
+        Set(queue,"working",true);Set(queue,"due",96d);
+        Call(run,"Suspend",true);
+        Call(queue,"Complete",ticket,null);
+        Call(run,"Suspend",false);
+        Call(run,"Toggle");Call(run,"Toggle");
+        Frame(queue,warp,95.99,view);
+        Check(!(bool)Get(queue,"working") && Get(queue,"ready")==null && (double)Get(queue,"due")==96,
+              "failed hardware retains 45 second backoff");
+
+        lock(Get(queue,"gate")){
+            Frame(queue,warp,96,view);
+            Check((bool)Get(queue,"working"),"queued before invalidation");
+            Call(run,"Suspend",true);
+            Call(queue,"Invalidate",97d,true);
+        }
+        WaitForWorker(queue);
+        Call(run,"Suspend",false);
+        Check(Get(queue,"ready")==null && (double)Get(queue,"due")==142,"stale retry cannot change new deadline");
+        Frame(queue,warp,142,view);
+        WaitForWorker(queue);
+        var replacement=Frame(queue,warp,144,view);
+        Check(replacement!=null && !replacement.Software,"hardware took over after cancellations");
+        Set(run,"renderer",replacement);
+        warp.Dispose();
+    }
     static void ExerciseRecovery(object run){
         var win=(Form)Nested("Player",run);
         Set(run,"win",win);
@@ -82,33 +154,35 @@ class ResumeTest {
         foreach(double t in new[]{20d,40d,44.99}){
             Call(run,"Suspend",true);Call(run,"Suspend",false);
             Call(run,"Toggle");Call(run,"Toggle");
-            Call(queue,"TryFrame",warp,t,view.Handle,512,144,2d,2d);
+            Frame(queue,warp,t,view);
             Check((double)Get(queue,"due")==45 && !(bool)Get(queue,"working") && Get(queue,"ready")==null,
                   "no early or postponed retry");
         }
-        Call(queue,"TryFrame",warp,45d,view.Handle,512,144,2d,2d);
-        Check((double)Get(queue,"due")==90,"started on original deadline");
-        WaitForWorker(queue);
-        var ready=(Renderer)Get(queue,"ready");
-        Check(ready!=null && !ready.Software,"hardware candidate prepared");
-        Call(run,"Suspend",true);
-        Check(Get(queue,"ready")==null && (double)Get(queue,"due")==90,"discard ready candidate without postponement");
-        Call(run,"Suspend",false);
+        InterruptedRetries(run,queue,warp,view);
+        var active=(Renderer)Get(run,"renderer");
         Renderer.EfficientGraphics=true;
         Call(run,"RefreshGraphics");
-        Call(queue,"TryFrame",warp,51d,view.Handle,512,144,2d,2d);
+        Frame(queue,active,145,view);
         Call(run,"Toggle");
         WaitForWorker(queue);
-        Check(Get(queue,"ready")==null && (double)Get(queue,"due")<=51,"cancelled quality change can restart promptly");
+        Check(Get(queue,"ready")==null && (double)Get(queue,"due")==0,"cancelled quality change can restart promptly");
         Renderer.EfficientGraphics=false;
         // Surface is still valid, but the underlying device is gone.
-        warp.Dispose();
+        active.Dispose();
         bool detected=false;
         try{Call(run,"Survey");}
         catch(TargetInvocationException e){detected=e.InnerException is InvalidOperationException;}
         Check(detected && (bool)Get(run,"paused"),"survey detects a lost device while manually paused");
         Call(run,"Recover",new InvalidOperationException("simulated loss"));
         Check((bool)Get(run,"paused") && Get(run,"renderer")==null,"recover preserves pause");
+        double frozen=(double)Get(run,"position"),sky=(double)Get(run,"skyPosition");
+        Set(run,"retry",0d);
+        Call(run,"Step");
+        var rebuilt=(Renderer)Get(run,"renderer");
+        Check(rebuilt!=null && rebuilt!=active && (IntPtr)Get(rebuilt,"device")!=IntPtr.Zero &&
+              !(bool)Get(run,"dirty"),"paused surface automatically rebuilt and redrawn");
+        Check((bool)Get(run,"paused") && frozen==(double)Get(run,"position") && sky==(double)Get(run,"skyPosition"),
+              "paused redraw advances neither clock");
     }
     [STAThread] static int Main(){
         using(var run=(IDisposable)Nested("Runner",true,null,null)){

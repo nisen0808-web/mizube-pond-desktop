@@ -19,6 +19,15 @@ class OutputTimingTest {
     // Substitute a delayed driver return on a private QA instance. A late
     // completion must never signal the next output or block a mode change.
     static int Stall(IntPtr unused){System.Threading.Thread.Sleep(800);return 0;}
+    static int blanks;
+    static int CountBlank(IntPtr unused){blanks++;return 0;}
+    static int FailedBlank(IntPtr unused){blanks++;return -1;}
+    static void ReplaceWait(Renderer r,string method){
+        var clock=typeof(Renderer).GetField("outputClock",Instance).GetValue(r);
+        var callback=clock.GetType().GetField("blank",Instance);
+        callback.SetValue(clock,Delegate.CreateDelegate(callback.FieldType,
+            typeof(OutputTimingTest).GetMethod(method,BindingFlags.NonPublic|BindingFlags.Static)));
+    }
     static void Probe(Renderer r,Screen display,int seconds,bool draw){
         var type=typeof(Renderer);
         var select=(Action<string>)Delegate.CreateDelegate(typeof(Action<string>),r,type.GetMethod("SetOutput",Instance));
@@ -74,10 +83,25 @@ class OutputTimingTest {
             select(null);Check(!wait(1) && !synced(),"stale secondary");
             select(display.DeviceName);
             Check(wait(1) && synced(),"rebind");
-            var clock=type.GetField("outputClock",Instance).GetValue(r);
-            var callback=clock.GetType().GetField("blank",Instance);
-            callback.SetValue(clock,Delegate.CreateDelegate(callback.FieldType,
-                typeof(OutputTimingTest).GetMethod("Stall",BindingFlags.NonPublic|BindingFlags.Static)));
+            // Count actual worker calls independently of jitter and panel rate.
+            var plan=(Action<double,double>)Delegate.CreateDelegate(typeof(Action<double,double>),r,type.GetMethod("PlanWait",Instance));
+            var interval=type.GetField("SyncInterval",Instance);
+            interval.SetValue(r,4);
+            ReplaceWait(r,"CountBlank");
+            blanks=0;plan(-1,hz);
+            Check(wait(4) && synced() && blanks==1,"expired plan must wait exactly once");
+            blanks=0;
+            Check(wait(4) && synced() && blanks==4,"stale deadline leaked into next frame");
+            blanks=0;plan(1,hz);
+            Check(wait(4) && synced() && blanks==4,"unexpired plan skipped a wait");
+            ReplaceWait(r,"FailedBlank");
+            blanks=0;plan(-1,hz);
+            Check(wait(4) && !synced() && blanks==1,"failed vblank counted as success");
+            interval.SetValue(r,1);
+            Console.WriteLine("PASS expired, unplanned, future and failed target-output waits");
+            select(null);select(display.DeviceName);
+            Check(wait(1) && synced(),"recover after failed wait");
+            ReplaceWait(r,"Stall");
             var hung=Stopwatch.StartNew();
             Check(wait(1) && !synced(),"driver timeout");
             Check(wait(1) && !synced(),"pending wait fallback");

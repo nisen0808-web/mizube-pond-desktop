@@ -57,8 +57,7 @@ public sealed partial class Renderer
     // The padding within a cell affects its sampled extent, never the stride
     // to its neighbour. Curtain 255 loops to zero; leaf 14 holds at the end.
     float groveU,groveV,groveMix;
-    void GrovePair(string id,double frame,double x,double y,int w,int h,
-                   int cols,int rows,double du,double dv,bool loop)
+    int PairCells(double frame,int cols,int rows,bool loop)
     {
         int count=cols*rows;
         int whole=(int)Math.Floor(frame), i=whole%count;
@@ -66,6 +65,12 @@ public sealed partial class Renderer
         groveU=(float)(next%cols-i%cols)/cols;
         groveV=(float)(next/cols-i/cols)/rows;
         groveMix=(float)(frame-whole);
+        return i;
+    }
+    void GrovePair(string id,double frame,double x,double y,int w,int h,
+                   int cols,int rows,double du,double dv,bool loop)
+    {
+        int i=PairCells(frame,cols,rows,loop);
         Sprite(id,x,y,w,h,1,0,0,0,(i%cols)/(double)cols+du,(i/cols)/(double)rows+dv,
                1.0/cols-2*du,1.0/rows-2*dv);
     }

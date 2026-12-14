@@ -24,7 +24,7 @@ public sealed unsafe partial class Renderer {
         for(int j=0;j<14;++j)p[22+j]=skeleton[j];
         // The background and leaves do not use the character pose.
         if(layer==1 || layer==5){
-            p[20]=skyLeft;p[21]=skyView==Nil?0:1/skySpan;p[22]=skyLod;
+            p[20]=skyLeft;p[21]=skyView==Nil?0:1/skySpan;p[22]=skyLod;p[23]=skyMix;
         }
         // Leaves and curtains use jointA for the second cell and mix.
         if(layer==5 || layer==21){
@@ -98,9 +98,13 @@ public sealed unsafe partial class Renderer {
         lod=(float)(level<0 ? Math.Max(-1,level) : Math.Max(0,level-.16));
         phase=(float)(Tau*(t/30.0%1.0));
         wind=(float)(((skySeconds%SkyPeriod+SkyPeriod)%SkyPeriod)/SkyPeriod);
+        // Both the cache and the background fully replace their pixels.
+        // No destination read is needed until the first translucent sprite.
+        setBlend(context,Nil,null,0xffffffffu);
         UpdateSky(skySeconds);
         if(scaleX<.99999||scaleY<.99999){layer=4;Sprite("plate",0,0,15360,4320);}
         layer=1;Sprite("plate",0,0,15360,4320);
+        setBlend(context,blend,null,0xffffffffu);
         layer=0;
         Field(t);
         Grove(t);

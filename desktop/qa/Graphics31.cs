@@ -34,6 +34,33 @@ class Graphics31 {
         Console.WriteLine("{0}x{1} {2} frames, changed pixels {3:F4}%, mean RGB delta {4:F6}/255, max {5}, channels above 8: {6:F6}%",w,h,times.Length,100*different/n,sum/(n*3),peak,over*100/(n*3));
         Ensure(sum/(n*3)<1 && over/(n*3)<.01,"unexpected image change");
     }
+    // Hold the stage still while advancing the sky. Measure the actual
+    // picture against this build's per-frame sky and an uninterpolated hold.
+    static void SkyMotion(Renderer original,Renderer fast){
+        const int width=7680,height=2160;
+        original.Resize(width,height);fast.Resize(width,height);
+        byte[] reference=null,hold=null,blend=null;
+        long error=0,heldError=0,changes=0;
+        foreach(double start in new[]{23.0,1799+14.0/15,0.0,900.0}){
+            double at=start+7.0/120;
+            fast.Draw(7,start,false);hold=fast.Capture(hold);
+            fast.Draw(7,at,false);blend=fast.Capture(blend);
+            original.Draw(7,at,false);reference=original.Capture(reference);
+            Ensure(Math.Abs((float)Get(fast,"skyMix")-.875)<.0001,"sky interpolation phase");
+            for(int i=0;i<width*576*4;i++){
+                error+=Math.Abs(reference[i]-blend[i]);
+                heldError+=Math.Abs(reference[i]-hold[i]);
+                if(hold[i]!=blend[i])changes++;
+            }
+            // Same time after jumping away must produce the same frame,
+            // including reflections in the right-hand margin.
+            fast.Draw(7,at+245,false);fast.Draw(7,at,false);
+            fast.Capture(hold);
+            for(int i=0;i<hold.Length;i++)if(hold[i]!=blend[i])throw new Exception("stale sky on seek");
+        }
+        Console.WriteLine("sky RGB absolute error: hold={0} interpolated={1} changed channels={2}",heldError,error,changes);
+        Ensure(changes>0 && error<heldError,"sky motion not improved");
+    }
     static int Main(){
         Renderer.EfficientGraphics=false;
         using(var original=new Renderer(IntPtr.Zero,1024,288)){
@@ -56,6 +83,7 @@ class Graphics31 {
                 fast.Draw(1800,false);Ensure((int)Get(fast,"skyTick")==0,"wrap");
                 fast.Draw(900,false);Ensure((int)Get(fast,"skyTick")==13500,"seek");
                 Console.WriteLine("PASS 15 sky updates per 120 frames, wrap and seek");
+                SkyMotion(original,fast);
                 Compare(original,fast,1920,540,new double[]{0,8.3,65.5,80.1,153.45,209.1,227.45,383.65,387.1,390,399,820,1230.5,1799.9});
                 foreach(int h in new[]{720,1080,1440,2160}){
                     int w=h*16/9;
@@ -66,7 +94,8 @@ class Graphics31 {
                     Ensure(margin>=60 && margin<=70 && cols<=w+130 && rows<=576,"crop or margin");
                     Renderer.Panorama=true;
                     fast.Draw(1,false);
-                    Ensure((float)Get(fast,"skyLeft")==0 && (float)Get(fast,"skySpan")==7680,"same-tick panorama");
+                    float left=(float)Get(fast,"skyLeft"),span=(float)Get(fast,"skySpan");
+                    Ensure(left<=-60 && left+span>=7740,"panorama reflection guard");
                     Renderer.Panorama=false;
                     fast.Draw(1,false);
                     Ensure((int)Get(fast,"skyWidth")==cols,"same-tick fill");

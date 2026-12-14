@@ -217,7 +217,7 @@ jobs:
           jq -e --arg tag "refs/tags/$tag" 'all(.[]; .ref != $tag)' <<<"$refs"
           gh release create "$tag" --target "$GITHUB_SHA" --prerelease --draft \
             --title "水边的电车 · $RC_TITLE" \
-            --notes 'Windows 10 / 11 x64 候选版。调整主屏帧节奏，支持多个普通窗口拼满工作区时暂停。改进休眠唤醒和显卡恢复，减轻树叶、窗帘、云层和兔兔收爪时的画面跳变。请解压到新目录，先运行 Preview.cmd。首次应用到桌面默认开启登录自启，可在托盘关闭。EXE 未做 Windows 代码签名，两个 ZIP 和 SHA256SUMS 带 GitHub 构建来源证明。'
+            --notes 'Windows 10 / 11 x64 候选版。优化 7680 × 2160 原生渲染与列车细节，让鱼尾、田间人物和高效模式云层逐帧过渡。修复显卡切回中断、副屏分频多等一帧和旧版覆盖登录项的问题。回退前先在新版关闭自启。请解压到新目录，先运行 Preview.cmd。首次应用到桌面默认开启登录自启，可在托盘关闭。EXE 未做 Windows 代码签名，两个 ZIP 和 SHA256SUMS 带 GitHub 构建来源证明。'
           gh release upload "$tag" "${files[@]}"
           draft=$(gh api "repos/$GH_REPO/releases" | jq -e --arg tag "$tag" '.[] | select(.tag_name == $tag and .draft and .prerelease)')
           test "$(jq '.assets | length' <<<"$draft")" = 3

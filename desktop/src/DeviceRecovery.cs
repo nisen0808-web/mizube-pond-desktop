@@ -52,60 +52,86 @@ public sealed unsafe partial class Renderer {
 // publish the replacement, and only after a successful first frame.
 internal sealed class RendererChange {
     const double Interval=45;
+    const double InterruptedInterval=2;
     readonly object gate=new object();
     int generation;
-    bool working,loadingSettings;
+    bool working,interrupted;
     Renderer ready;
-    double due;
+    double due,resumeDue;
 
     internal void Invalidate(double now,bool defer){
-        CancelForPause();
-        due=defer?now+Interval:now;
+        Cancel(defer?now+Interval:now);
     }
 
-    // A hidden/paused desktop must not commit a queued renderer. Preserve
-    // the hardware retry deadline across short pauses, even if it passes
-    // while hidden. A cancelled user selection may restart at once instead.
-    internal void CancelForPause(){
+    // Shell changes and explicit selections replace the schedule. A pause
+    // only interrupts an outstanding attempt, never a hardware failure's
+    // backoff or a retry that has not started yet.
+    internal void CancelForPause(){Cancel(null);}
+    void Cancel(double? next){
         Renderer discard;
         lock(gate){
-            ++generation;
             discard=ready; ready=null;
-            if(loadingSettings && (working || discard!=null))due=0;
-            loadingSettings=false;
+            if(next.HasValue){
+                ++generation;
+                due=next.Value;
+            }else{
+                interrupted=true;
+                if(discard!=null)due=resumeDue;
+            }
         }
         if(discard!=null)discard.Dispose();
     }
 
+    // Called under gate on the worker, or on the STA during handoff.
+    // A stale worker must never overwrite a newer selection's deadline.
+    bool CanContinue(int ticket){
+        if(ticket!=generation)return false;
+        if(!interrupted)return true;
+        due=resumeDue;
+        return false;
+    }
+
     void Prepare(int ticket,bool hardwareOnly){
+        lock(gate){
+            if(!CanContinue(ticket)){working=false;return;}
+        }
         Renderer fresh=null;
         try {
             fresh=new Renderer(IntPtr.Zero,4,4,hardwareOnly);
         } catch(Exception e) {
             System.Diagnostics.Trace.WriteLine("Mizube device retry: "+e.Message);
         }
+        Complete(ticket,fresh);
+    }
+    void Complete(int ticket,Renderer fresh){
         lock(gate) {
-            working=false;
-            if(ticket==generation){ready=fresh;fresh=null;}
+            if(fresh==null){working=false;return;}
+            if(CanContinue(ticket)){ready=fresh;working=false;return;}
         }
-        if(fresh!=null)fresh.Dispose();
+        // Do not start another full texture load while freeing this one.
+        try{fresh.Dispose();}finally{lock(gate)working=false;}
     }
 
     internal Renderer TryFrame(Renderer original,double now,IntPtr hwnd,int width,int height,double sample,double sky){
         bool quality=!original.MatchesSettings;
         if(!quality && (!original.Software || Renderer.ForceSoftware))return null;
         Renderer fresh;
+        int ticket;
         lock(gate){
+            ticket=generation;
             fresh=ready; ready=null;
             if(fresh==null){
                 if(!working && now>=due){
-                    int ticket=generation;
                     due=now+Interval;
+                    // Limit repeated pause/resume churn from the original
+                    // start time. Never slide this deadline on another pause.
+                    resumeDue=quality?0:now+InterruptedInterval;
+                    interrupted=false;
                     // A quality change on WARP may stay on WARP. A hardware
                     // retry must never spend seconds constructing a second WARP.
                     bool hardwareOnly=!original.Software || !quality;
-                    loadingSettings=quality;
-                    working=ThreadPool.QueueUserWorkItem(delegate{Prepare(ticket,hardwareOnly);});
+                    int request=ticket;
+                    working=ThreadPool.QueueUserWorkItem(delegate{Prepare(request,hardwareOnly);});
                 }
                 return null;
             }
@@ -115,10 +141,15 @@ internal sealed class RendererChange {
                 fresh.AttachWindow(hwnd,width,height);
                 fresh.SyncInterval=original.SyncInterval;
                 fresh.SetOutput(original.SelectedOutput);
-                fresh.Draw(sample,sky,true);
-                if(!fresh.Occluded && fresh.DeviceHealthy){
-                    due=now+Interval;
-                    return fresh;
+                if(CanContinue(ticket)){
+                    fresh.Draw(sample,sky,true);
+                    if(CanContinue(ticket) && fresh.DeviceHealthy){
+                        if(!fresh.Occluded){
+                            due=now+Interval;
+                            return fresh;
+                        }
+                        if(!quality)due=resumeDue;
+                    }
                 }
             }
         }catch(Exception e){

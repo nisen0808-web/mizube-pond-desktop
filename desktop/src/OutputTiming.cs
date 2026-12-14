@@ -21,9 +21,13 @@ public sealed unsafe partial class Renderer {
     internal bool WaitForOutput(int sync){
         OutputSynced=false;
         if(SelectedOutput==null)return false;
+        // Consume this frame's plan even on timeout/backoff. The worker may
+        // still be in the driver when the host starts planning another frame.
+        long deadline=lastWaitTick;
+        lastWaitTick=0;
         if(sync>0){
             if(outputClock==null)outputClock=new OutputClock(SelectedOutput);
-            OutputSynced=outputClock.Wait(sync);
+            OutputSynced=outputClock.Wait(sync,deadline);
         }
         return true;
     }
@@ -53,7 +57,7 @@ public sealed unsafe partial class Renderer {
         bool pending,success;
         volatile bool stopping;
         int count;
-        long retryAt,checkAt;
+        long retryAt,checkAt,requestedDeadline;
         IP factory,output;
         Status blank;
         internal OutputClock(string name){
@@ -63,10 +67,10 @@ public sealed unsafe partial class Renderer {
         internal void Stop(){
             lock(gate){stopping=true;Monitor.PulseAll(gate);}
         }
-        internal bool Wait(int sync){
+        internal bool Wait(int sync,long deadline){
             lock(gate){
                 if(stopping || pending || Stopwatch.GetTimestamp()<retryAt)return false;
-                count=sync;pending=true;
+                count=sync;requestedDeadline=deadline;pending=true;
                 Monitor.Pulse(gate);
                 if(!Monitor.Wait(gate,120) || pending || stopping){
                     // Leave the outstanding request to its owner; do not
@@ -110,7 +114,7 @@ public sealed unsafe partial class Renderer {
             blank=null;
             Drop(ref output);Drop(ref factory);
         }
-        bool WaitBlanks(int n){
+        bool WaitBlanks(int n,long deadline){
             long now=Stopwatch.GetTimestamp();
             if(output!=Nil && now>=checkAt){
                 // IsCurrent catches adapter changes; GetDesc also sees a
@@ -119,20 +123,25 @@ public sealed unsafe partial class Renderer {
             }
             if(output==Nil && !BindOutput())return false;
             if(now>=checkAt)checkAt=now+Stopwatch.Frequency;
-            for(int i=0;i<n;i++)if(stopping || blank(output)!=0)return false;
+            // Always obtain one real vblank. Slow drawing can already have
+            // consumed part of a divided interval, just as on the DWM path.
+            for(int i=0;i<n;i++){
+                if(stopping || blank(output)!=0)return false;
+                if(i+1<n && deadline!=0 && Stopwatch.GetTimestamp()>=deadline)break;
+            }
             return true;
         }
         void Loop(){
             try{
                 for(;;){
-                    int n;
+                    int n;long deadline;
                     lock(gate){
                         while(!pending && !stopping)Monitor.Wait(gate);
                         if(stopping)return;
-                        n=count;
+                        n=count;deadline=requestedDeadline;
                     }
                     bool ok=false;
-                    try{ok=WaitBlanks(n);}
+                    try{ok=WaitBlanks(n,deadline);}
                     catch(Exception ex){Trace.WriteLine("Mizube output: "+ex.Message);}
                     if(!ok)Clear();
                     lock(gate){

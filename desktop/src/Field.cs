@@ -3,9 +3,13 @@ public sealed partial class Renderer {
     // One 16x16 sheet per profile. The soil contact is 53 texels down each 64px cell.
     // Footfalls and pivots are baked into the sheet: the soil never moves in world space.
     private void FieldWorker(string id, double x, double soil, double size, double cycle) {
-        int cell = (int)Math.Floor((cycle - Math.Floor(cycle)) * 256.0 + .5) & 255;
+        // The sheet loops, including the last column of its last row.
+        double frame=(cycle-Math.Floor(cycle))*256;
+        int cell=PairCells(frame,16,16,true);
+        layer=21;
         Sprite(id, x, soil, size, size, 1, 0, .5, 53.0 / 64.0,
                (cell & 15) / 16.0, (cell >> 4) / 16.0, 1.0 / 16.0, 1.0 / 16.0);
+        layer=0;
     }
 
     private void Field(double seconds) {
