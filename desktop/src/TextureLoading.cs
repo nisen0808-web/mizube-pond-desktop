@@ -86,13 +86,13 @@ public sealed unsafe partial class Renderer {
     const int BandBytes=512*1024, BatchBytes=2*1024*1024;
     int queuedBytes;
     Reset flushCopies;
-    void UploadPixels(IP texture,BitmapData data){
+    void UploadPixels(IP texture,BitmapData data,int firstRow=0){
         if(flushCopies==null)flushCopies=Method<Reset>(context,111);
-        UploadRows(context,texture,data,update,flushCopies,ref queuedBytes);
+        UploadRows(context,texture,data,update,flushCopies,ref queuedBytes,firstRow);
     }
-    static void UploadRows(IP ctx,IP texture,BitmapData data,Update write,Reset flush,ref int queued){
+    static void UploadRows(IP ctx,IP texture,BitmapData data,Update write,Reset flush,ref int queued,int firstRow=0){
         int w=data.Width,h=data.Height,stride=data.Stride;
-        if(w<1 || h<1 || w>16384 || h>16384 || data.Scan0==Nil ||
+        if(w<1 || h<1 || w>16384 || h>16384 || firstRow<0 || firstRow>=h || data.Scan0==Nil ||
            stride==int.MinValue || Math.Abs(stride)<w*4)throw new InvalidDataException("Invalid BGRA layout.");
         // D3D takes an unsigned source pitch. Send bottom-up inputs one row
         // at a time in logical order. All shipped PNGs have positive stride.
@@ -100,10 +100,10 @@ public sealed unsafe partial class Renderer {
         int rows=stride>0?Math.Max(1,BandBytes/pitch):1;
         int* box=stackalloc int[6]; // D3D11_BOX, right/bottom/back exclusive
         box[0]=box[2]=0;box[3]=w;box[5]=1;
-        for(int y=0;y<h;y+=rows){
+        for(int y=firstRow;y<h;y+=rows){
             box[1]=y;box[4]=Math.Min(h,y+rows);
             byte* src=(byte*)data.Scan0+(long)y*stride;
-            write(ctx,texture,0,rows>=h?Nil:(IP)box,src,(uint)pitch,0);
+            write(ctx,texture,0,y==0 && rows>=h?Nil:(IP)box,src,(uint)pitch,0);
             queued+=(box[4]-y)*w*4;
             if(queued>=BatchBytes){flush(ctx);queued=0;}
         }

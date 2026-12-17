@@ -15,7 +15,7 @@ class TileTest {
         return (Renderer)Activator.CreateInstance(typeof(Renderer),F,null,
             new object[]{IntPtr.Zero,7680,2160,false,null,true},null);
     }
-    static readonly double[] times={4.9,65.2,81.1,153.45,209.1,227.45,382.1,818.5,1799.9};
+    static readonly double[] times={4.9,44,65.2,81.1,150.05,153.45,209.1,227.45,230.95,382.1,818.5,1799.9};
     static string[] Frames(Renderer r){
         byte[] pixels=null;
         var hashes=new string[times.Length];
@@ -53,7 +53,8 @@ class TileTest {
     }
     static void CheckNative(Renderer r){
         var images=(System.Collections.IDictionary)Get(Get(r,"tiles"),"images");
-        int trimmed=0;
+        int trimmed=0,saved=0,total=0;
+        var backing=new System.Collections.Generic.HashSet<int>();
         foreach(System.Collections.DictionaryEntry p in images){
             int want=0;
             switch((string)p.Key){
@@ -69,8 +70,20 @@ class TileTest {
                 case "plate":want=5;break;
             }
             if((int)Get(p.Value,"levels")!=want)throw new Exception("Unexpected mip policy "+p.Key);
+            int skip=(int)Get(p.Value,"skip"),offset=(int)Get(p.Value,"offset"),count=(int)Get(p.Value,"count");
+            if(skip!=0 && (skip!=240 || ((string)p.Key!="matte" && (string)p.Key!="plate")))
+                throw new Exception("Unexpected first-row skip on "+p.Key);
+            total+=count;
+            if(skip!=0)saved+=skip-1;
+            for(int j=0;j<count-skip+(skip==0?0:1);j++)
+                if(!backing.Add(offset+j))throw new Exception("Overlapping physical tiles");
             if(want>0)trimmed++;
         }
+        int tiles=(int)Get(Get(r,"tiles"),"tiles");
+        Require(tiles==total-saved && backing.Count==tiles && backing.Contains(0) && backing.Contains(tiles-1),
+            "non-overlapping backing, saved "+saved+" tiles");
+        if(Array.IndexOf(Environment.GetCommandLineArgs(),"--require-trim")>=0)
+            Require(saved==478,"both native top bands share padding tiles");
         Require(trimmed==32 && images.Count==60 && !images.Contains("gsky"),"32 bounded sheets, all other chains intact");
     }
     static void CheckResize(string[] reference){
@@ -93,6 +106,8 @@ class TileTest {
             r.Resize(1920,540);
             var full=Get(r,"tiles");
             int after=(int)Get(full,"tiles");
+            foreach(object image in ((System.Collections.IDictionary)Get(full,"images")).Values)
+                if((int)Get(image,"skip")!=0)throw new Exception("Skipped rows after resize");
             Require(!(bool)Get(r,"nativeTiles") && after>before,
                 "full mip storage restored, 64KiB tiles "+before+" -> "+after);
             Match(r,small,"1920x540 after shrink");
@@ -102,6 +117,16 @@ class TileTest {
             Require(Object.ReferenceEquals(full,Get(r,"tiles")),"size changes do not churn full pools");
             Match(r,reference,"7680x2160 after return");
         }
+    }
+    static void AwaitBoundary(Renderer r){
+        var timer=Stopwatch.StartNew();
+        while(!Flag(r,"CheckBeforeMap")){
+            if((bool)Call(r,"Refill") || timer.Elapsed.TotalSeconds>30 ||
+               (IntPtr)Get(Get(r,"tiles"),"storage")!=IntPtr.Zero)
+                throw new Exception("pool allocated before visibility check");
+            Thread.Sleep(2);
+        }
+        if(!Flag(r,"PoolLoading") || !Flag(r,"Parked"))throw new Exception("wrong pending state");
     }
     static void Run(bool required){
         string[] reference;
@@ -122,14 +147,19 @@ class TileTest {
             bool refused=false;
             try{r.Draw(2,false);}catch(InvalidOperationException){refused=true;}
             Require(refused && Flag(r,"Parked") && !Flag(r,"PoolLoading"),"unmapped scene never drawn");
+            for(int i=0;i<16;i++){
+                AwaitBoundary(r);
+                Call(r,"DropPool");
+                if(Flag(r,"CheckBeforeMap") || Flag(r,"PoolLoading") || !Flag(r,"Parked"))
+                    throw new Exception("pending upload retained");
+            }
+            Require(true,"16 pre-upload cancellations without a backing pool");
             Restore(r);Match(r,reference,"restored");
             Call(r,"Park");
             for(int i=0;i<3;i++){
-                var timer=Stopwatch.StartNew();
-                while(!Flag(r,"PoolLoading")){
-                    if((bool)Call(r,"Refill") || timer.Elapsed.TotalSeconds>30)throw new Exception("cannot queue");
-                    Thread.Sleep(2);
-                }
+                AwaitBoundary(r);
+                Require(!(bool)Call(r,"Refill") && (IntPtr)Get(Get(r,"tiles"),"storage")!=IntPtr.Zero,
+                    "pool allocated after visibility check");
                 Require(Flag(r,"Parked"),"async work queued");
                 Thread.Sleep(i*65);
                 Require(!(bool)Call(r,"Refill"),"partial refill remains hidden");
@@ -156,6 +186,7 @@ class TileTest {
         using(var r=Create()){
             Call(r,"Park");
             var bank=Get(r,"tiles");var map=bank.GetType().GetField("map",F);
+            AwaitBoundary(r);
             map.SetValue(bank,Delegate.CreateDelegate(map.FieldType,typeof(TileTest).GetMethod("FailMap",BindingFlags.Static|BindingFlags.NonPublic)));
             Require(!(bool)Call(r,"Refill") && !Flag(r,"Pooled") && Flag(r,"Parked") &&
                 Flag(r,"DeviceHealthy"),"map failure keeps a valid parked presentation target");

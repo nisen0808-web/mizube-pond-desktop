@@ -77,8 +77,9 @@ public sealed unsafe partial class Renderer {
     static void RowChecks(){
         int queued=0,expected=0,copies=0,flushes=0;
         foreach(var test in new[]{new[]{7680,2160,30720},new[]{17,1,72},new[]{201,3,-812},
-                                 new[]{512,256,2048},new[]{513,256,2064},new[]{1,1,4}}){
-            int w=test[0],h=test[1],stride=test[2],next=0;
+                                 new[]{512,256,2048},new[]{513,256,2064},new[]{1,1,4},
+                                 new[]{7680,2160,30720,512},new[]{17,3,72,1},new[]{17,3,-72,1}}){
+            int w=test[0],h=test[1],stride=test[2],start=test.Length==4?test[3]:0,next=start;
             IP first=Marshal.AllocHGlobal(Math.Abs(stride)*h);
             try{
                 var image=new System.Drawing.Imaging.BitmapData{Width=w,Height=h,Stride=stride,
@@ -100,12 +101,12 @@ public sealed unsafe partial class Renderer {
                 UploadRows((IP)1,(IP)2,image,copy,ctx=>{
                     Require11(ctx==(IP)1 && expected>=BatchBytes,"wrong flush");
                     expected=0;flushes++;
-                },ref queued);
+                },ref queued,start);
                 Require11(next==h && expected==queued && queued<BatchBytes,"incomplete texture");
             }finally{Marshal.FreeHGlobal(first);}
         }
         Require11(flushes!=0,"missing batches");
-        Console.WriteLine("PASS 6 upload layouts, {0} copies, {1} batch flushes",copies,flushes);
+        Console.WriteLine("PASS 9 upload layouts including skipped rows, {0} copies, {1} batch flushes",copies,flushes);
     }
     // Same batch size and decode method as RC10 original-mode startup.
     static long Batches(bool hash,out long peak,Action<Decoded,bool> upload=null){

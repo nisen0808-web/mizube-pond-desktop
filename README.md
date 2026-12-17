@@ -1,4 +1,4 @@
-# 水边的电车 · Mizube Desktop 3.1 RC16
+# 水边的电车 · Mizube Desktop 3.1 RC17
 
 ![水边的电车，富士山下的水塘和列车](https://raw.githubusercontent.com/nisen0808-web/mizube-pond-desktop/v3.0.0/releases/v3.0.0/pond.png)
 
@@ -16,9 +16,27 @@ Windows 10 / 11 x64 动态桌面，原画为 7680 × 2160。程序离线运行�
 
 下载或预览新版本不会切换启动项。将 Windows x64 ZIP 完整解压到固定目录，双击 `CheckStartup.cmd` 可以查看本程序版本、登录快捷方式上记录的版本和目标路径。检查只读取这条快捷方式，不会启动目标程序或退出当前桌面。记录的版本来自快捷方式说明。如果手动替换过文件，请同时查看目标文件的版本。
 
-需要在下次登录运行 RC16 时，在新目录双击 `EnableStartup.cmd`，确认提示中的目标路径指向新目录。如果此前在 Windows 的「启动应用」中禁用了它，还需在系统设置中启用。屏保单独设置，原有选择和等待时间不会因这个操作改变。
+需要在下次登录运行 RC17 时，在新目录双击 `EnableStartup.cmd`，确认提示中的目标路径指向新目录。如果此前在 Windows 的「启动应用」中禁用了它，还需在系统设置中启用。屏保单独设置，原有选择和等待时间不会因这个操作改变。
 
-切回 [RC15](https://github.com/nisen0808-web/mizube-pond-desktop/releases/tag/v3.1.0-rc.15) 或更早版本前，先在 RC16 关闭登录自启，再退出 RC16 并在目标目录启用旧版。移除 RC16 文件夹前请先在 Windows 更换屏保。
+切回 [RC16](https://github.com/nisen0808-web/mizube-pond-desktop/releases/tag/v3.1.0-rc.16) 或更早版本前，先在 RC17 关闭登录自启，再退出 RC17 并在目标目录启用旧版。移除 RC17 文件夹前请先在 Windows 更换屏保。
+
+## RC17 降低播放显存，减少切换窗口时的重复分配
+
+长暂停后，桌面先解码，再检查本屏是否又出现普通窗口。此时取消恢复，程序可以跳过整块场景显存的分配。已经开始上传或已经完成恢复时，重新分配仍可能增加系统句柄，所以保留原有保护。
+
+在 7680 × 2160 原画模式下，天空绘制会覆盖两张底图顶部不需要的区域。程序确认显卡分块布局符合要求后，为每张图的前 512 行保留一页填充数据。纹理尺寸和采样位置不变。分辨率改变时恢复完整存储。其他画质模式、预览和屏保沿用原有布局。
+
+| 同一台电脑的 Direct3D 11 硬件测试 | RC16 | RC17 |
+| --- | ---: | ---: |
+| 原画场景显存池 | 839 MiB | 809.125 MiB |
+| 模拟播放时进程专用显存 | 约 914 MiB | 约 884 MiB |
+| 长暂停后进程专用显存 | 约 75 MiB | 约 75 MiB |
+| 64 次提前取消时分配完整池的次数 | 64 | 0 |
+| 同一轮测试的进程句柄净变化 | +278 | +1 |
+
+显存数据取自独立隐藏窗口，按 RC16、RC17、RC17、RC16 的顺序运行，按正常时间暂停。句柄测试另用离屏渲染器，预热 4 次，再连续 64 次在恢复排队后立即取消，最后验证能完整恢复。进程句柄还会随工作线程和驱动变化，数据仅代表本机这一轮。该结果不适用于 64 次完整播放后再暂停。
+
+逐帧对比 RC16 与 RC17，原画和高效模式各 40 帧完全一致。硬件分块测试还覆盖了列车进出场、岸边小龟、中途取消、重新加载、切换分辨率和映射失败后的回退。
 
 ## RC16 减少启动和恢复播放时的临时内存
 
@@ -154,7 +172,7 @@ qa\CheckGpu.cmd
 [Windows 构建工作流](.github/workflows/publish-v31.yml) 从同次提交的干净源码包编译，运行 CPU 检查，核对 ZIP、生成构建来源证明并在发布前验证。显卡检查在本机单独运行。EXE 未做 Windows 代码签名。安装 GitHub CLI 后可以验证下载的 Windows 包。
 
 ```sh
-gh attestation verify Mizube_Desktop_3.1_RC16_Windows_x64.zip --repo nisen0808-web/mizube-pond-desktop --signer-workflow nisen0808-web/mizube-pond-desktop/.github/workflows/publish-v31.yml
+gh attestation verify Mizube_Desktop_3.1_RC17_Windows_x64.zip --repo nisen0808-web/mizube-pond-desktop --signer-workflow nisen0808-web/mizube-pond-desktop/.github/workflows/publish-v31.yml
 ```
 
 ## RC6 的改动

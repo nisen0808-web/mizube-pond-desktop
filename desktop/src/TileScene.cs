@@ -12,6 +12,7 @@ using Marshal=System.Runtime.InteropServices.Marshal;
 public sealed unsafe partial class Renderer {
     sealed class TileScene : IDisposable {
         const int TileBytes=65536, PoolFlag=0x20000, TiledFlag=0x40000, ReuseOne=4;
+        const int HiddenRows=512, HiddenTiles=(HiddenRows/128)*60;
         delegate int Feature(IP device,int feature,int* data,int size);
         delegate void Layout(IP device,IP texture,out int count,IP mips,IP shape,IP n,int first,IP ranges);
         delegate int Remap(IP context,IP texture,int regions,IP start,IP size,IP pool,
@@ -19,7 +20,7 @@ public sealed unsafe partial class Renderer {
         delegate void Barrier(IP context,IP before,IP after);
         sealed class Image {
             public IP texture;
-            public int count,offset,w,h,levels;
+            public int count,offset,w,h,levels,skip;
         }
         readonly Dictionary<string,Image> images=new Dictionary<string,Image>();
         readonly Renderer owner;
@@ -39,7 +40,8 @@ public sealed unsafe partial class Renderer {
         Task draining;
         Remap map;
         Barrier barrier;
-        internal bool Restoring {get{return storage!=Nil;}}
+        internal bool Restoring {get{return storage!=Nil || active.Count!=0;}}
+        internal bool ReadyToMap {get;private set;}
         internal TileScene(Renderer r,List<string> names){owner=r;files=names;}
 
         static int Dimension(byte[] p,int i){
@@ -81,6 +83,23 @@ public sealed unsafe partial class Renderer {
             order.Sort((a,b)=>b.cost.CompareTo(a.cost));
             return true;
         }
+        // Only native desktop mip 0. Ground first reads plate on row 576.
+        // The earliest train lookup in matte reaches row 544 including
+        // filtering. Water, shore and the glint mips read further down.
+        // Reject packed or unexpected D3D11_SUBRESOURCE_TILING layouts.
+        struct Grid {public uint width;public ushort height,depth;public uint start;}
+        int UnusedTop(Layout layout,Image item,string file){
+            if(!owner.nativeTiles || owner.Software || item.w!=7680 || item.h!=2160 ||
+               (file!="matte.png" && file!="plate.png"))return 0;
+            int* shape=stackalloc int[3];shape[0]=shape[1]=shape[2]=0;
+            Grid grid=new Grid();
+            int n=1,count;
+            layout(d2,item.texture,out count,Nil,(IP)shape,(IP)(&n),0,(IP)(&grid));
+            return n==1 && count==item.count && count>=60*17 &&
+                shape[0]==128 && shape[1]==128 && shape[2]==1 &&
+                grid.start==0 && grid.width==60 && grid.height==17 && grid.depth==1
+                ? HiddenTiles:0;
+        }
         internal bool Initialize(Func<bool> cancelled){
             int* options=stackalloc int[4];
             if(Method<Feature>(owner.device,33)(owner.device,10,options,16)<0 || options[0]<1)return false;
@@ -102,7 +121,10 @@ public sealed unsafe partial class Renderer {
                 Check(Method<Create>(owner.device,5)(owner.device,&desc,null,out item.texture),"Create tiled texture");
                 layout(d2,item.texture,out item.count,Nil,Nil,Nil,0,Nil);
                 if(item.count<1 || item.count>32767-tiles)return false;
-                tiles+=item.count;
+                item.skip=UnusedTop(layout,item,file);
+                // Tier 1 must have valid mappings even for unread texels.
+                // Give each trimmed texture its own single padding tile.
+                tiles+=item.count-item.skip+(item.skip==0?0:1);
             }
             Pool(1,out placeholder);
             Allocate();
@@ -110,20 +132,35 @@ public sealed unsafe partial class Renderer {
         }
         void MapAll(IP pool,bool empty){
             barrier(c2,Nil,Nil);
+            int* flags=stackalloc int[2];int* offsets=stackalloc int[2];int* counts=stackalloc int[2];
             foreach(var item in images.Values){
-                int flags=empty?ReuseOne:0,offset=empty?0:item.offset,count=item.count;
-                Check(map(c2,item.texture,1,Nil,Nil,pool,1,&flags,&offset,&count,0),"UpdateTileMappings");
+                int skip=empty?0:item.skip;
+                int last=skip==0?0:1;
+                if(skip!=0){flags[0]=ReuseOne;offsets[0]=item.offset;counts[0]=skip;}
+                flags[last]=empty?ReuseOne:0;
+                offsets[last]=empty?0:item.offset+last;
+                counts[last]=item.count-skip;
+                Check(map(c2,item.texture,1,Nil,Nil,pool,last+1,flags,offsets,counts,0),"UpdateTileMappings");
             }
             barrier(c2,Nil,Nil);
         }
         void Allocate(){
             Pool(tiles,out storage);
             MapAll(storage,false);
-            ResetQueue();
         }
         void ResetQueue(){
             loaded=0;reserved=0;
             pending.Clear();pending.AddRange(order);
+        }
+        static readonly byte[] padding=new byte[TileBytes];
+        void ClearPadding(Image item){
+            // Initialize through ONE virtual tile only. All other aliases
+            // are read-only, including during generation of the lower mips.
+            int* box=stackalloc int[6];
+            box[0]=box[1]=box[2]=0;box[3]=box[4]=128;box[5]=1;
+            fixed(byte* blank=padding)
+                owner.update(owner.context,item.texture,0,(IP)box,blank,128*4,0);
+            barrier(c2,Nil,Nil);
         }
         internal void Upload(Decoded data,bool initial){
             var item=images[data.id];
@@ -135,7 +172,8 @@ public sealed unsafe partial class Renderer {
                 try{owner.textures.Add(data.id,view);}
                 catch{Drop(ref view);throw;}
             }
-            owner.UploadPixels(item.texture,data.data);
+            if(item.skip!=0)ClearPadding(item);
+            owner.UploadPixels(item.texture,data.data,item.skip==0?0:HiddenRows);
             if(item.levels!=1)owner.makeMips(owner.context,owner.textures[data.id]);
         }
         // Only PNG decode runs off-thread. Never touch D3D from a worker.
@@ -145,6 +183,7 @@ public sealed unsafe partial class Renderer {
             catch{d.Dispose();throw;}
         }
         void Cancel(){
+            ReadyToMap=false;
             if(active.Count==0)return;
             var done=new List<Task>();
             foreach(var slot in active){
@@ -221,7 +260,26 @@ public sealed unsafe partial class Renderer {
                 draining.GetAwaiter().GetResult();
                 draining=null;
             }
-            if(storage==Nil)Allocate();
+            // Decode into the existing bounded queue before committing any
+            // video memory. Give the host a visibility check at the boundary.
+            if(storage==Nil){
+                if(active.Count==0){
+                    ResetQueue();
+                    Schedule(PixelBudget);
+                    if(active.Count==0)throw new InvalidDataException("Invalid texture budget.");
+                }
+                if(!ReadyToMap){
+                    foreach(var slot in active){
+                        if(!slot.task.IsCompleted)continue;
+                        slot.task.GetAwaiter().GetResult();
+                        ReadyToMap=true;
+                        break;
+                    }
+                    return false;
+                }
+                ReadyToMap=false;
+                Allocate();
+            }
             var start=System.Diagnostics.Stopwatch.GetTimestamp();
             Schedule(PixelBudget);
             while(loaded<files.Count){
@@ -299,6 +357,7 @@ public sealed unsafe partial class Renderer {
     static volatile bool disableTiles;
     internal bool Pooled {get{return tiles!=null;}}
     internal bool PoolLoading {get{return tiles!=null && tiles.Restoring && Parked;}}
+    internal bool CheckBeforeMap {get{return Parked && tiles!=null && tiles.ReadyToMap;}}
     static bool PoolFailure(Exception e){
         // Await each decode directly. Preserve explicit cancellation
         // and let a lost device go through the ordinary recovery path.

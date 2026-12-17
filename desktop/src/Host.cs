@@ -970,7 +970,9 @@ public static partial class Host
             }
             bool surveyed=now>=poll;
             if(surveyed){Survey();poll=clock.Now+.8;}
-            SurveyWindows(now,surveyed);
+            // The first decoded image is ready. Check for a newly opened
+            // window once more before allocating the full scene pool.
+            SurveyWindows(now,surveyed || (power!=null && waking && renderer.CheckBeforeMap));
             if(covered || (windowPaused && !needsStill)){
                 Suspend(true);Hold(now,.25);return;
             }
