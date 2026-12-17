@@ -37,7 +37,10 @@ public sealed unsafe partial class Renderer {
         var names=new List<string>();
         foreach(var n in assembly.GetManifestResourceNames())
             if(n!="SaverPreview.png" && n.EndsWith(".png",StringComparison.Ordinal))names.Add(n);
-        if(preferTiles)TryTiles(names,cancelled);
+        if(preferTiles){
+            TryTiles(names,cancelled);
+            if(tiles!=null)return;
+        }
         // Bound simultaneous decodes; only the owning thread touches D3D.
         int max=Math.Max(1,Math.Min(3,Environment.ProcessorCount));
         for(int start=0;start<names.Count;start+=max){
@@ -50,8 +53,7 @@ public sealed unsafe partial class Renderer {
                 });
                 foreach(var d in batch){
                     if(cancelled!=null && cancelled())throw new OperationCanceledException();
-                    if(tiles!=null)tiles.Upload(d,true);
-                    else textures.Add(d.id,UploadOptional(d.id,d.data));
+                    textures.Add(d.id,UploadOptional(d.id,d.data));
                     if(d.plan!=null)croppedCells.Add(d.id,d.plan);
                 }
             }finally{foreach(var d in batch)if(d!=null)d.Dispose();}

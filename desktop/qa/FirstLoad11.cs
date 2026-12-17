@@ -1,0 +1,196 @@
+// This second entry point is compiled only for QA, from the same src and
+// embedded images as Mizube.exe. It never creates a desktop or changes settings.
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Threading;
+using System.Threading.Tasks;
+
+public sealed unsafe partial class Renderer {
+    static readonly Assembly Images=typeof(Renderer).Assembly;
+    static readonly List<string> Pngs=new List<string>();
+    static readonly Dictionary<string,string> Reference=new Dictionary<string,string>();
+    static readonly int OwnerThread=Thread.CurrentThread.ManagedThreadId;
+    static object Field(object o,string name){
+        return o.GetType().GetField(name,BindingFlags.Instance|BindingFlags.NonPublic|BindingFlags.Public).GetValue(o);
+    }
+    static void Require11(bool value,string reason){if(!value)throw new Exception(reason);}
+    static void Clean11(TileScene q){
+        Require11(((IList)Field(q,"active")).Count==0 && (long)Field(q,"reserved")==0 &&
+            Field(q,"draining")==null,"unfinished work after constructor");
+        foreach(var slot in (IList)Field(q,"order"))Require11(Field(slot,"task")==null,"pending slot");
+    }
+    static string PixelHash(Decoded image){
+        var p=image.data;
+        byte[] row=new byte[checked(4*p.Width)];
+        using(var hash=SHA256.Create()){
+            for(int y=0;y<p.Height;y++){
+                Marshal.Copy(IntPtr.Add(p.Scan0,y*p.Stride),row,0,row.Length);
+                hash.TransformBlock(row,0,row.Length,row,0);
+            }
+            hash.TransformFinalBlock(row,0,0);
+            return p.Width+"x"+p.Height+":"+Convert.ToBase64String(hash.Hash);
+        }
+    }
+    // Same batch size and decode method as RC10 original-mode startup.
+    static long Batches(bool hash,out long peak){
+        peak=0;
+        int n=Math.Min(3,Environment.ProcessorCount);
+        var clock=Stopwatch.StartNew();
+        for(int start=0;start<Pngs.Count;start+=n){
+            var images=new Decoded[Math.Min(n,Pngs.Count-start)];
+            try{
+                Parallel.For(0,images.Length,i=>{
+                    var image=images[i]=new Decoded();
+                    image.Read(Images,Pngs[start+i],false);
+                });
+                long bytes=0;
+                foreach(var d in images){
+                    bytes+=4L*d.data.Width*d.data.Height;
+                    if(hash)Reference.Add(d.id,PixelHash(d));
+                }
+                peak=Math.Max(peak,bytes);
+            }finally{foreach(var d in images)if(d!=null)d.Dispose();}
+        }
+        return clock.ElapsedMilliseconds;
+    }
+    static long Pipeline(TileScene q,bool hash,out long peak){
+        long max=0;
+        var seen=new HashSet<string>();
+        var clock=Stopwatch.StartNew();
+        q.LoadFirst((d,initial)=>{
+            Require11(initial && Thread.CurrentThread.ManagedThreadId==OwnerThread,"wrong upload thread");
+            long bytes=(long)Field(q,"reserved");
+            var jobs=(IList)Field(q,"active");
+            long actual=4L*d.data.Width*d.data.Height;
+            foreach(var slot in jobs)actual+=(long)Field(slot,"bytes");
+            Require11(bytes==actual && bytes<=96L*1024*1024,"invalid initial budget");
+            Require11(jobs.Count+1<=Math.Min(4,Environment.ProcessorCount),"too many bitmaps");
+            max=Math.Max(max,bytes);
+            Require11(seen.Add(d.id),"duplicate texture "+d.id);
+            if(hash)Require11(Reference[d.id]==PixelHash(d),"pixel mismatch "+d.id);
+        },null);
+        clock.Stop();
+        Clean11(q);
+        Require11(seen.Count==61,"incomplete image set");
+        peak=max;
+        return clock.ElapsedMilliseconds;
+    }
+    static void Failures(TileScene q){
+        foreach(int stopAt in new int[]{0,1,7,61}){
+            bool stopped=false;
+            int count=0;
+            try{q.LoadFirst((d,first)=>count++,()=>count==stopAt);}
+            catch(OperationCanceledException){stopped=true;}
+            Require11(stopped && count==stopAt,"missed cancel "+stopAt);
+            Clean11(q);
+        }
+        int total=0;
+        bool threw=false;
+        try{q.LoadFirst((d,first)=>{if(++total==5)throw new InvalidOperationException("mock view failure");},null);}
+        catch(InvalidOperationException e){threw=e.Message=="mock view failure";}
+        Require11(threw && total==5,"missing failed upload");
+        Clean11(q);
+        var bad=((IList)Field(q,"order"))[3];
+        var field=bad.GetType().GetField("file");
+        var file=(string)field.GetValue(bad);
+        bool caught=false;
+        try{
+            field.SetValue(bad,"missing-test-resource.png");
+            q.LoadFirst((d,first)=>{},null);
+        }catch(InvalidDataException){caught=true;}
+        finally{field.SetValue(bad,file);}
+        Require11(caught,"missing resource not detected");
+        Clean11(q);
+        long peak;
+        Pipeline(q,true,out peak);
+        Console.WriteLine("PASS cancel 0/1/7/61, view failure, missing PNG, clean drain and 61 identical images on retry");
+    }
+    static string[] Sample11(Renderer r){
+        double[] times={4.9,65.2,153.45,382.1};
+        var frames=new string[times.Length];
+        byte[] pixels=null;
+        using(var sha=SHA256.Create()){
+            for(int i=0;i<times.Length;i++){
+                r.Draw(times[i],times[i],false);
+                pixels=r.Capture(pixels);
+                frames[i]=Convert.ToBase64String(sha.ComputeHash(pixels));
+            }
+        }
+        return frames;
+    }
+    static void TestSoftware11(){
+        ForceSoftware=true;
+        using(var r=new Renderer(IntPtr.Zero,1920,540)){
+            Require11(r.Software && r.textures.Count==61,"WARP setup");
+            var reference=Sample11(r);
+            using(var queue=new TileScene(r,Pngs)){
+                Require11(queue.Plan(null),"plan");
+                queue.LoadFirst((d,first)=>{
+                    var view=r.Upload(d.data);
+                    Marshal.Release(r.textures[d.id]);
+                    r.textures[d.id]=view;
+                },null);
+                r.last=Nil;
+                r.BindScene();
+                var result=Sample11(r);
+                for(int i=0;i<result.Length;i++)Require11(reference[i]==result[i],"WARP frame "+i);
+                Console.WriteLine("PASS WARP: four complete 1920x540 frame hashes match after ordered upload");
+            }
+            // Probe tiled WARP only in this test. The product excludes software.
+            using(var probe=new TileScene(r,Pngs)){
+                if(!probe.Initialize(null)){
+                    Console.WriteLine("SKIP tiled WARP: not exposed by the runner");
+                    return;
+                }
+                foreach(var view in r.textures.Values)Marshal.Release(view);
+                r.textures.Clear();
+                r.last=Nil;
+                probe.LoadFirst(probe.Upload,null);
+                r.BindScene();
+                var tiled=Sample11(r);
+                for(int i=0;i<tiled.Length;i++)Require11(reference[i]==tiled[i],"tiled WARP frame "+i);
+                probe.Park();
+                var timeout=Stopwatch.StartNew();
+                while(!probe.Fill()){
+                    Require11(timeout.Elapsed.TotalSeconds<90,"refill timeout");
+                    Thread.Sleep(2);
+                }
+                r.BindScene();
+                var awake=Sample11(r);
+                for(int i=0;i<awake.Length;i++)Require11(reference[i]==awake[i],"WARP wake "+i);
+                Console.WriteLine("PASS WARP tiled: four initial and four restored frames match");
+            }
+        }
+    }
+    [STAThread] public static int Main(){
+        try{
+            foreach(string s in Images.GetManifestResourceNames())
+                if(s!="SaverPreview.png" && s.EndsWith(".png",StringComparison.Ordinal))Pngs.Add(s);
+            Require11(Pngs.Count==61,"resource list");
+            long oldPeak,newPeak;
+            Batches(true,out oldPeak);
+            using(var q=new TileScene(null,Pngs)){
+                Require11(q.Plan(null),"plan");
+                Pipeline(q,true,out newPeak);
+                Console.WriteLine("PASS 61 pixel hashes, processors={0}, RC10 raw bytes={1}, RC11 raw bytes={2}",
+                    Environment.ProcessorCount,oldPeak,newPeak);
+                Failures(q);
+                // Interleave both paths, excluding pixel hashing, I/O and D3D uploads.
+                for(int n=0;n<6;n++){
+                    long a,b;
+                    if(n%2==0){a=Batches(false,out oldPeak);b=Pipeline(q,false,out newPeak);}
+                    else{b=Pipeline(q,false,out newPeak);a=Batches(false,out oldPeak);}
+                    Console.WriteLine("DECODE pair={0} oldMs={1} newMs={2} oldBytes={3} newBytes={4}",n+1,a,b,oldPeak,newPeak);
+                }
+            }
+            TestSoftware11();
+            return 0;
+        }catch(Exception e){Console.Error.WriteLine(e);return 1;}
+    }
+}
