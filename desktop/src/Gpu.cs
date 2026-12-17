@@ -130,7 +130,9 @@ public sealed unsafe partial class Renderer : IDisposable {
     internal Renderer(IP hwnd,int w,int h,bool hardwareOnly) : this(hwnd,w,h,hardwareOnly,null) {}
     internal Renderer(IP hwnd,int w,int h,bool hardwareOnly,Func<bool> cancelled)
         :this(hwnd,w,h,hardwareOnly,cancelled,false){}
-    internal Renderer(IP hwnd,int w,int h,bool hardwareOnly,Func<bool> cancelled,bool preferTiles) {
+    internal Renderer(IP hwnd,int w,int h,bool hardwareOnly,Func<bool> cancelled,bool preferTiles)
+        :this(hwnd,w,h,hardwareOnly,cancelled,preferTiles,w==7680 && h==2160){}
+    internal Renderer(IP hwnd,int w,int h,bool hardwareOnly,Func<bool> cancelled,bool preferTiles,bool nativeTarget) {
         try {
             Swap desc=new Swap{w=w,h=h,den=1,fmt=87,samples=1,usage=32,buffers=2,window=hwnd,windowed=1,effect=0};
             IP d=Nil,c=Nil,s=Nil;
@@ -163,6 +165,7 @@ public sealed unsafe partial class Renderer : IDisposable {
             Check(Method<State>(d,20)(d,bd,out blend),"Premultiplied alpha");
             int* rd=stackalloc int[10];for(int i=0;i<10;i++)rd[i]=0;rd[0]=3;rd[1]=1;rd[6]=1;
             Check(Method<State>(d,22)(d,rd,out raster),"Rasterizer");
+            nativeTiles=preferTiles && nativeTarget;
             LoadTextures(cancelled,preferTiles);
             Method<BindProgram>(c,11)(c,vs,Nil,0);
             SelectPixel(ps);
@@ -175,7 +178,9 @@ public sealed unsafe partial class Renderer : IDisposable {
             setBlend(c,blend,null,0xffffffffu);
             Method<Use>(c,43)(c,raster);
             Method<Topology>(c,24)(c,5);
-            Resize(w,h);
+            // A background replacement starts with a 4x4 scratch surface.
+            // Validate the actual size when it attaches to its desktop.
+            ResizeSurface(w,h);
         } catch { Dispose();throw; }
     }
     void BindScene(){
@@ -189,6 +194,10 @@ public sealed unsafe partial class Renderer : IDisposable {
     }
     public void Resize(int w,int h) {
         if(w<=0||h<=0||(w==width && h==height))return;
+        if(NeedsFullChains(w,h))RestoreFullChains();
+        ResizeSurface(w,h);
+    }
+    void ResizeSurface(int w,int h){
         if(rt!=Nil){
             Method<SetTargets>(context,33)(context,0,null,Nil);
             Drop(ref rt);Drop(ref screen);Drop(ref readback);

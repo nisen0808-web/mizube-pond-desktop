@@ -1,4 +1,4 @@
-# 水边的电车 · Mizube Desktop 3.1 RC11
+# 水边的电车 · Mizube Desktop 3.1 RC12
 
 ![水边的电车，富士山下的水塘和列车](https://raw.githubusercontent.com/nisen0808-web/mizube-pond-desktop/v3.0.0/releases/v3.0.0/pond.png)
 
@@ -12,7 +12,15 @@ Windows 10 / 11 x64 动态桌面，原画为 7680 × 2160。程序离线运行�
 
 退出旧版后，双击 `Mizube.exe` 或在预览中点「设为桌面」。首次成功应用时默认开启当前用户登录自启，可以在托盘关闭。运行 `Restore.cmd` 可结束当前桌面。
 
-切回 [RC10](https://github.com/nisen0808-web/mizube-pond-desktop/releases/tag/v3.1.0-rc.10) 或更早版本前，先在 RC11 关闭登录自启，再退出 RC11 并在目标目录启用旧版。移除 RC11 文件夹前请先在 Windows 更换屏保。
+切回 [RC11](https://github.com/nisen0808-web/mizube-pond-desktop/releases/tag/v3.1.0-rc.11) 或更早版本前，先在 RC12 关闭登录自启，再退出 RC12 并在目标目录启用旧版。移除 RC12 文件夹前请先在 Windows 更换屏保。
+
+## RC12 降低原画播放时的专用显存
+
+在 7680 × 2160 的桌面上，兼容分块纹理的显卡现在为 7 张图像按需分配缩小层级。保留全部 61 张原图、完整动画和原有帧率设置。松鼠转身和小鸟活动时仍保留相邻层级，避免边缘变化。
+
+同一台 Windows 电脑使用硬件 Direct3D，按 RC11、RC12、RC12、RC11 顺序各启动一个独立进程。每次预热后读取播放阶段的进程专用显存，RC11 两次为 1020.01、1020.13 MiB，RC12 为 948.55、948.38 MiB，平均减少约 **72 MiB（7%）**。单独按正常计时测试 RC12，普通窗口触发暂停并持续约 30 秒后降到约 75 MiB。以上为隐藏窗口测试，不用于推断实际显示帧率、功耗或其他显卡的占用。
+
+切到其他分辨率时恢复完整纹理层级。为避免来回切屏时反复加载，同一设备切回 7680 × 2160 后仍保留完整层级，重新启动时再次按目标尺寸选择。预览、屏保、软件渲染、高效画质和低显存模式沿用原路径。
 
 ## RC11 首次加载更快，峰值内存更低
 
@@ -89,7 +97,7 @@ qa\CheckGpu.cmd
 [Windows 构建工作流](.github/workflows/publish-v31.yml) 从同次提交的干净源码包编译，运行 CPU 检查，核对 ZIP、生成构建来源证明并在发布前验证。显卡检查在本机单独运行。EXE 未做 Windows 代码签名。安装 GitHub CLI 后可以验证下载的 Windows 包。
 
 ```sh
-gh attestation verify Mizube_Desktop_3.1_RC11_Windows_x64.zip --repo nisen0808-web/mizube-pond-desktop --signer-workflow nisen0808-web/mizube-pond-desktop/.github/workflows/publish-v31.yml
+gh attestation verify Mizube_Desktop_3.1_RC12_Windows_x64.zip --repo nisen0808-web/mizube-pond-desktop --signer-workflow nisen0808-web/mizube-pond-desktop/.github/workflows/publish-v31.yml
 ```
 
 ## RC6 的改动

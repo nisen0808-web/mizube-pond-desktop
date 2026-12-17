@@ -97,7 +97,7 @@ internal sealed class RendererChange {
         return false;
     }
 
-    void Prepare(int ticket,bool hardwareOnly,bool waking=false){
+    void Prepare(int ticket,bool hardwareOnly,bool waking,int width,int height){
         lock(gate){
             if(!CanContinue(ticket)){working=false;return;}
         }
@@ -105,7 +105,7 @@ internal sealed class RendererChange {
         try {
             fresh=new Renderer(IntPtr.Zero,4,4,hardwareOnly,delegate {
                 lock(gate)return ticket!=generation || interrupted;
-            },waking && PreferTiles);
+            },PreferTiles,width==7680 && height==2160);
         } catch(OperationCanceledException) {
             lock(gate)CanContinue(ticket);
         } catch(Exception e) {
@@ -135,7 +135,7 @@ internal sealed class RendererChange {
             fresh=ready;ready=null;
             if(fresh==null){
                 interrupted=false;
-                working=ThreadPool.QueueUserWorkItem(delegate{Prepare(ticket,false,true);});
+                working=ThreadPool.QueueUserWorkItem(delegate{Prepare(ticket,false,true,width,height);});
                 if(!working)throw new InvalidOperationException("Cannot schedule scene reload");
                 return null;
             }
@@ -175,7 +175,7 @@ internal sealed class RendererChange {
                     // retry must never spend seconds constructing a second WARP.
                     bool hardwareOnly=!original.Software || !quality;
                     int request=ticket;
-                    working=ThreadPool.QueueUserWorkItem(delegate{Prepare(request,hardwareOnly);});
+                    working=ThreadPool.QueueUserWorkItem(delegate{Prepare(request,hardwareOnly,false,width,height);});
                 }
                 return null;
             }

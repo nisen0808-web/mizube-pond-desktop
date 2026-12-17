@@ -731,6 +731,7 @@ public static partial class Host
                 catch(InvalidOperationException){renderer.Dispose();renderer=null;}
             }
             // Only the desktop uses long-pause pooling. A preview keeps the ordinary path.
+            replacement.PreferTiles=!preview;
             if(renderer==null)renderer=new Renderer(hwnd,w,h,false,null,!preview);
             replacement.Invalidate(clock.Now,renderer.MatchesSettings);
             width=w;height=h;dirty=true;next=0;
@@ -792,7 +793,9 @@ public static partial class Host
             if(!waking)Suspend(true);
             waking=true;
             var size=layer.bounds.Size;
-            if(renderer.Pooled && renderer.MatchesSettings){
+            // A parked desktop that moved to a smaller display needs full
+            // mip chains. Skip decoding the old pool just to discard it.
+            if(renderer.Pooled && renderer.MatchesSettings && !renderer.NeedsFullChains(size.Width,size.Height)){
                 if(!renderer.Refill()){clock.Wait(.002);return;}
                 renderer.Resize(size.Width,size.Height);
                 renderer.SetOutput(secondary?target:null);
@@ -806,6 +809,7 @@ public static partial class Host
                 }
                 renderer.Draw(position,skyPosition,false);
             }else{
+                if(renderer.PoolLoading)renderer.DropPool();
                 var fresh=replacement.TryWake(layer.Handle,size.Width,size.Height,
                                                secondary?target:null,position,skyPosition);
                 if(fresh==null){clock.Wait(.025);return;}

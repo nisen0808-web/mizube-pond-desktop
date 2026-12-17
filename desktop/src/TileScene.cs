@@ -19,7 +19,7 @@ public sealed unsafe partial class Renderer {
         delegate void Barrier(IP context,IP before,IP after);
         sealed class Image {
             public IP texture;
-            public int count,offset,w,h;
+            public int count,offset,w,h,levels;
         }
         readonly Dictionary<string,Image> images=new Dictionary<string,Image>();
         readonly Renderer owner;
@@ -71,6 +71,7 @@ public sealed unsafe partial class Renderer {
                 if(h.Length!=24)return false;
                 var item=new Image{w=Dimension(h,16),h=Dimension(h,20),offset=0};
                 string id=file.Substring(0,file.Length-4);
+                if(owner!=null && owner.nativeTiles)item.levels=NativeLevels(id);
                 images.Add(id,item);
                 long bytes=4L*item.w*item.h;
                 if(bytes>InitialBudget)return false;
@@ -95,7 +96,9 @@ public sealed unsafe partial class Renderer {
                 CheckCancel(cancelled);
                 var item=images[file.Substring(0,file.Length-4)];
                 item.offset=tiles;
-                Tex desc=new Tex{w=item.w,h=item.h,array=1,fmt=87,samples=1,bind=40,misc=TiledFlag|1};
+                bool single=item.levels==1;
+                Tex desc=new Tex{w=item.w,h=item.h,levels=item.levels,array=1,fmt=87,samples=1,
+                                 bind=single?8:40,misc=single?TiledFlag:(TiledFlag|1)};
                 Check(Method<Create>(owner.device,5)(owner.device,&desc,null,out item.texture),"Create tiled texture");
                 layout(d2,item.texture,out item.count,Nil,Nil,Nil,0,Nil);
                 if(item.count<1 || item.count>32767-tiles)return false;
@@ -133,7 +136,7 @@ public sealed unsafe partial class Renderer {
                 catch{Drop(ref view);throw;}
             }
             owner.update(owner.context,item.texture,0,Nil,(void*)data.data.Scan0,(uint)data.data.Stride,0);
-            owner.makeMips(owner.context,owner.textures[data.id]);
+            if(item.levels!=1)owner.makeMips(owner.context,owner.textures[data.id]);
             // Issue pending copies periodically so large startup transfers don't
             // accumulate in the immediate context. No fence or GPU wait.
             if(initial){
@@ -260,6 +263,36 @@ public sealed unsafe partial class Renderer {
         }
     }
     TileScene tiles;
+    bool nativeTiles;
+    internal bool NeedsFullChains(int w,int h){
+        return nativeTiles && tiles!=null && (w!=7680 || h!=2160);
+    }
+    // Native desktop only. Matte uses explicit LOD zero. The walking sheets
+    // map one texel per pixel. Allow trilinear filtering for the rotated
+    // squirrel, bird and half-size typist. Zero means the entire chain.
+    static int NativeLevels(string id){
+        switch(id){
+            case "matte": case "house25east": case "house25down":return 1;
+            case "branch250": case "branch251": case "perch25":return 2;
+            case "desk27type":return 3;
+            default:return 0;
+        }
+    }
+    // A change of output size invalidates the native sampling bounds. Revert
+    // once per device, before drawing; don't churn on repeated size changes.
+    void RestoreFullChains(){
+        if(Parked)throw new InvalidOperationException("Refill before resizing a parked pool.");
+        nativeTiles=false;
+        IP* unbound=stackalloc IP[8];
+        for(int i=0;i<8;i++)unbound[i]=Nil;
+        bind(context,0,8,unbound);last=Nil;
+        foreach(var pair in textures)Marshal.Release(pair.Value);
+        textures.Clear();
+        tiles.Dispose();tiles=null;
+        Method<Reset>(context,111)(context);
+        LoadTextures(null,true);
+        BindScene();
+    }
     static volatile bool disableTiles;
     internal bool Pooled {get{return tiles!=null;}}
     internal bool PoolLoading {get{return tiles!=null && tiles.Restoring && Parked;}}

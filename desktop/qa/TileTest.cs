@@ -32,7 +32,7 @@ class TileTest {
         var frames=Frames(r);
         for(int i=0;i<times.Length;i++)
             if(reference[i]!=frames[i])throw new Exception("Frame mismatch at "+times[i]);
-        Require(true,stage+": "+frames.Length+" full 7680x2160 frame hashes match");
+        Require(true,stage+": "+frames.Length+" full frame hashes match");
     }
     static void Restore(Renderer r){
         var timer=Stopwatch.StartNew();
@@ -51,6 +51,51 @@ class TileTest {
     static unsafe int FailMap(IntPtr c,IntPtr t,int n,IntPtr a,IntPtr b,IntPtr p,int k,int* flags,int* offsets,int* counts,int o){
         return unchecked((int)0x80004005);
     }
+    static void CheckNative(Renderer r){
+        var images=(System.Collections.IDictionary)Get(Get(r,"tiles"),"images");
+        int trimmed=0;
+        foreach(System.Collections.DictionaryEntry p in images){
+            int want=0;
+            switch((string)p.Key){
+                case "matte":case "house25down":case "house25east":want=1;break;
+                case "branch250":case "branch251":case "perch25":want=2;break;
+                case "desk27type":want=3;break;
+            }
+            if((int)Get(p.Value,"levels")!=want)throw new Exception("Unexpected mip policy "+p.Key);
+            if(want>0)trimmed++;
+        }
+        Require(trimmed==7 && images.Count==61,"seven bounded sheets, all other chains intact");
+    }
+    static void CheckResize(string[] reference){
+        string[] small;
+        using(var normal=new Renderer(IntPtr.Zero,1920,540))small=Frames(normal);
+        // Exercise the actual 4x4 preparation used on the replacement worker.
+        var t=typeof(Renderer).Assembly.GetType("RendererChange");
+        var change=Activator.CreateInstance(t,true);
+        t.GetField("PreferTiles",F).SetValue(change,true);
+        t.GetField("working",F).SetValue(change,true);
+        t.GetMethod("Prepare",F).Invoke(change,new object[]{0,false,true,7680,2160});
+        using(var r=(Renderer)Get(change,"ready")){
+            Require(r!=null && Flag(r,"Pooled"),"replacement prepared offscreen");
+            CheckNative(r);
+            var bank=Get(r,"tiles");
+            int before=(int)Get(bank,"tiles");
+            r.Resize(7680,2160);
+            Require(Object.ReferenceEquals(bank,Get(r,"tiles")),"attach retains the native pool");
+            Match(r,reference,"7680x2160 from scratch target");
+            r.Resize(1920,540);
+            var full=Get(r,"tiles");
+            int after=(int)Get(full,"tiles");
+            Require(!(bool)Get(r,"nativeTiles") && after>before,
+                "full mip storage restored, 64KiB tiles "+before+" -> "+after);
+            Match(r,small,"1920x540 after shrink");
+            Call(r,"Park");Restore(r);
+            Match(r,small,"1920x540 after refill");
+            r.Resize(7680,2160);
+            Require(Object.ReferenceEquals(full,Get(r,"tiles")),"size changes do not churn full pools");
+            Match(r,reference,"7680x2160 after return");
+        }
+    }
     static void Run(bool required){
         string[] reference;
         using(var normal=new Renderer(IntPtr.Zero,7680,2160))reference=Frames(normal);
@@ -61,6 +106,7 @@ class TileTest {
                 Console.WriteLine("SKIP tile-specific checks: no compatible pool");
                 return;
             }
+            CheckNative(r);
             Match(r,reference,"initial");
             Call(r,"DropPool");
             Require(!Flag(r,"Parked") && Flag(r,"Pooled"),"accidental drop while playing ignored");
@@ -99,6 +145,7 @@ class TileTest {
         }
         // Reset only this isolated test process to inject a separate failure.
         typeof(Renderer).GetField("disableTiles",BindingFlags.NonPublic|BindingFlags.Static).SetValue(null,false);
+        CheckResize(reference);
         using(var r=Create()){
             Call(r,"Park");
             var bank=Get(r,"tiles");var map=bank.GetType().GetField("map",F);
