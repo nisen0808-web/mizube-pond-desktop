@@ -26,6 +26,7 @@ public sealed unsafe partial class Renderer {
         readonly List<string> files;
         IP d2,c2,placeholder,storage;
         int tiles,loaded;
+        long initialUploads;
         // Bound the sum of raw BGRA image sizes, including decoded images
         // waiting on the owner thread. This excludes driver and codec scratch.
         const long PixelBudget=152L*1024*1024, InitialBudget=96L*1024*1024;
@@ -61,7 +62,9 @@ public sealed unsafe partial class Renderer {
                 CheckCancel(cancelled);
                 byte[] h;
                 long encoded;
-                using(var input=new BinaryReader(assembly.GetManifestResourceStream(file))){
+                var stream=assembly.GetManifestResourceStream(file);
+                if(stream==null)throw new InvalidDataException(file);
+                using(var input=new BinaryReader(stream)){
                     encoded=input.BaseStream.Length;
                     h=input.ReadBytes(24);
                 }
@@ -131,6 +134,15 @@ public sealed unsafe partial class Renderer {
             }
             owner.update(owner.context,item.texture,0,Nil,(void*)data.data.Scan0,(uint)data.data.Stride,0);
             owner.makeMips(owner.context,owner.textures[data.id]);
+            // Issue pending copies periodically so large startup transfers don't
+            // accumulate in the immediate context. No fence or GPU wait.
+            if(initial){
+                initialUploads+=4L*item.w*item.h;
+                if(initialUploads>=160L*1024*1024){
+                    Method<Reset>(owner.context,111)(owner.context);
+                    initialUploads=0;
+                }
+            }
         }
         // Only PNG decode runs off-thread. Never touch D3D from a worker.
         static Decoded Decode(string file){
@@ -168,7 +180,7 @@ public sealed unsafe partial class Renderer {
         // Only CPU decoding runs on workers. A cancelled constructor must not
         // leave bitmap locks behind for the next renderer or the fallback.
         internal void LoadFirst(Action<Decoded,bool> submit,Func<bool> cancelled){
-            ResetQueue();
+            ResetQueue();initialUploads=0;
             try{
                 CheckCancel(cancelled);
                 Schedule(InitialBudget);
@@ -268,9 +280,8 @@ public sealed unsafe partial class Renderer {
             }
             else disableTiles=true;
         }catch(Exception e){
-            if(!PoolFailure(e))throw;
+            if(!PoolFailure(e) || !DeviceHealthy)throw;
             disableTiles=true;
-            if(!DeviceHealthy)throw;
         }finally{
             if(bank!=null){
                 // The new views have not been bound yet. A failed or cancelled
