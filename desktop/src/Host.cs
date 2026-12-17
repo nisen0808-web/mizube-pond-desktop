@@ -490,8 +490,16 @@ public static partial class Host
         double nextProbe,powerPoll;
         bool covered,mostlyCovered,started;
         bool pauseOnWindow=true,windowPaused,needsStill;
-        const double ParkDelay=30;
-        double parkAt;
+        const double ParkDelay=30, PoolParkDelay=12, ReuseWindow=120;
+        double parkAt,preferWarmUntil;
+        bool earlyPark;
+        // Shorten only a stable, automatic application-window pause. A
+        // recent refill justifies a longer grace period on the next switch.
+        double ParkAfter(double now){
+            return windowPaused && !paused && (power==null || !power.Hidden) &&
+                renderer.Pooled && now>=preferWarmUntil
+                ? PoolParkDelay : ParkDelay;
+        }
         bool waking;
         int firstParkHandles;
         bool keepWarm;
@@ -789,7 +797,16 @@ public static partial class Host
             if(!preview && layer!=null && renderer!=null){
                 if(waking)PauseReload();
                 if(!renderer.Parked && !keepWarm){
-                    if(parkAt==0)parkAt=now+ParkDelay;
+                    if(parkAt==0){
+                        double delay=ParkAfter(now);
+                        earlyPark=delay==PoolParkDelay;
+                        parkAt=now+delay;
+                    }else if(earlyPark && ParkAfter(now)==ParkDelay){
+                        // Preserve the original pause start. A change of
+                        // reason may extend the grace period only once.
+                        earlyPark=false;
+                        parkAt+=ParkDelay-PoolParkDelay;
+                    }
                     if(now>=parkAt && CanPark()){
                         replacement.Invalidate(now,false);
                         renderer.Park();
@@ -806,6 +823,8 @@ public static partial class Host
             // mip chains. Skip decoding the old pool just to discard it.
             if(renderer.Pooled && renderer.MatchesSettings && !renderer.NeedsFullChains(size.Width,size.Height)){
                 if(!renderer.Refill()){clock.Wait(.002);return;}
+                // Resize can synchronously interrupt a completed refill.
+                preferWarmUntil=clock.Now+ReuseWindow;
                 renderer.Resize(size.Width,size.Height);
                 renderer.SetOutput(secondary?target:null);
                 if(!waking){
@@ -823,6 +842,7 @@ public static partial class Host
                                                secondary?target:null,position,skyPosition);
                 if(fresh==null){clock.Wait(.025);return;}
                 var old=renderer;renderer=fresh;old.Dispose();
+                preferWarmUntil=clock.Now+ReuseWindow;
             }
             waking=false;parkAt=0;width=size.Width;height=size.Height;
             replacement.Invalidate(clock.Now,renderer.MatchesSettings);

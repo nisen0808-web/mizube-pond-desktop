@@ -38,7 +38,7 @@ class TileTest {
         var timer=Stopwatch.StartNew();
         while(!(bool)Call(r,"Refill")){
             var bank=Get(r,"tiles");
-            if(bank!=null && ((long)Get(bank,"reserved")>152L*1024*1024 ||
+            if(bank!=null && ((long)Get(bank,"reserved")>140L*1024*1024 ||
                 ((System.Collections.IList)Get(bank,"active")).Count>Math.Min(4,Environment.ProcessorCount)))
                 throw new Exception("Decode window exceeded");
             if(!Flag(r,"Pooled") || timer.Elapsed.TotalSeconds>60)throw new Exception("Incomplete refill");
@@ -60,11 +60,18 @@ class TileTest {
                 case "matte":case "house25down":case "house25east":want=1;break;
                 case "branch250":case "branch251":case "perch25":want=2;break;
                 case "desk27type":want=3;break;
+                case "train0":case "train1":case "train2":case "train3":
+                case "mirror0":case "mirror1":case "mirror2":case "mirror3":want=1;break;
+                case "field0":case "field1":case "field2":
+                case "gcan0":case "gcan1":case "gcan2":case "gcan3":
+                case "gcan4":case "gcan5":case "gcan6":want=2;break;
+                case "skyline":case "atmos":case "horizon":case "banks":case "scuds":case "fuji":want=3;break;
+                case "plate":want=5;break;
             }
             if((int)Get(p.Value,"levels")!=want)throw new Exception("Unexpected mip policy "+p.Key);
             if(want>0)trimmed++;
         }
-        Require(trimmed==7 && images.Count==61,"seven bounded sheets, all other chains intact");
+        Require(trimmed==32 && images.Count==61,"32 bounded sheets, all other chains intact");
     }
     static void CheckResize(string[] reference){
         string[] small;

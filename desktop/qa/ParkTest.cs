@@ -65,6 +65,59 @@ class ParkTest {
                 Get(queue,"ready")==null && !(bool)Get(run,"waking"),"drawing resumes after saver, short="+shortVisit);
         }
     }
+    static double Now(object run){
+        var clock=Get(run,"clock");
+        return (double)clock.GetType().GetProperty("Now").GetValue(clock,null);
+    }
+    static void WindowDelay(object run,IntPtr hwnd){
+        Call(run,"Load",hwnd,640,180);
+        var first=(Renderer)Get(run,"renderer");
+        if(!(bool)typeof(Renderer).GetProperty("Pooled",All).GetValue(first,null)){
+            Console.WriteLine("SKIP automatic early release on non-pooled hardware");
+            return;
+        }
+        Step(run);
+        Set(run,"needsStill",false);
+        Set(run,"windowPaused",true);
+        double before=Now(run);
+        Step(run);
+        double at=(double)Get(run,"parkAt");
+        Require(at>=before+12 && at<=Now(run)+12 && !Parked(first),"first ordinary window arms 12 second delay");
+        Step(run);
+        Require((double)Get(run,"parkAt")==at,"a second survey does not move the deadline");
+        Call(run,"Toggle");Step(run);
+        Require(Math.Abs((double)Get(run,"parkAt")-at-18)<1e-6,"manual pause extends from the original start");
+        Call(run,"Toggle");Step(run);
+        Require(Math.Abs((double)Get(run,"parkAt")-at-18)<1e-6,"return to window pause cannot shorten the deadline");
+        Set(run,"windowPaused",false);Step(run);
+        Require((double)Get(run,"parkAt")==0 && !Parked(first),"a brief window never unloads the pool");
+        Set(run,"windowPaused",true);Step(run);
+        double scene=(double)Get(run,"position"),sky=(double)Get(run,"skyPosition");
+        Expire(run);
+        Require(Parked(first),"automatic window delay expires");
+        Set(run,"windowPaused",false);
+        var wake=Stopwatch.StartNew();
+        do{
+            if(wake.Elapsed.TotalSeconds>60)throw new TimeoutException("refill did not finish");
+            Step(run);
+        }while((bool)Get(run,"waking"));
+        Require(first==Get(run,"renderer") && !Parked(first) && (double)Get(run,"position")==scene &&
+                (double)Get(run,"skyPosition")==sky,"automatic refill preserves both clocks and device");
+        double until=(double)Get(run,"preferWarmUntil");
+        Require(until>Now(run)+117 && until<=Now(run)+120,"successful refill protects subsequent switches");
+        Set(run,"windowPaused",true);before=Now(run);Step(run);
+        at=(double)Get(run,"parkAt");
+        Require(at>=before+30 && at<=Now(run)+30,"rapid switch keeps the 30 second delay");
+        Require((double)Call(run,"ParkAfter",until-.001)==30 && (double)Call(run,"ParkAfter",until)==12,
+                "two minute boundary");
+        Set(run,"preferWarmUntil",0d);Step(run);
+        Require((double)Get(run,"parkAt")==at,"cooldown expiry does not shorten an existing pause");
+        Call(run,"Toggle");
+        Require((double)Call(run,"ParkAfter",until)==30,"manual pause keeps the ordinary delay");
+        Call(run,"Toggle");
+        Set(run,"windowPaused",false);
+        Require((double)Call(run,"ParkAfter",until)==30,"non-window pause keeps the ordinary delay");
+    }
     static void Run(){
         SaverDuringWake(false);SaverDuringWake(true);
         using(var stop=new EventWaitHandle(false,EventResetMode.ManualReset))
@@ -80,6 +133,11 @@ class ParkTest {
             object[] coords={parent,null};
             Require((bool)typeof(Host).GetMethod("GetWindowRect",All).Invoke(null,coords),"mock bounds");
             var box=new Rectangle((int)Get(coords[1],"l")+20,(int)Get(coords[1],"t")+20,640,180);
+            using(var sample=(IDisposable)New("Runner",false,stop,activate)){
+                var hidden=(NativeWindow)New("Surface",desk,box);
+                Set(sample,"layer",hidden);
+                WindowDelay(sample,hidden.Handle);
+            }
             var view=(NativeWindow)New("Surface",desk,box);
             Set(run,"layer",view);
             // Exercise the ordinary fallback and handoff even on a tiled GPU.

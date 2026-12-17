@@ -29,7 +29,7 @@ public sealed unsafe partial class Renderer {
         long initialUploads;
         // Bound the sum of raw BGRA image sizes, including decoded images
         // waiting on the owner thread. This excludes driver and codec scratch.
-        const long PixelBudget=152L*1024*1024, InitialBudget=96L*1024*1024;
+        const long PixelBudget=140L*1024*1024, InitialBudget=96L*1024*1024;
         sealed class Slot { public string file; public long bytes,cost; public Task<Decoded> task; }
         readonly List<Slot> order=new List<Slot>();
         readonly List<Slot> active=new List<Slot>();
@@ -275,6 +275,18 @@ public sealed unsafe partial class Renderer {
             case "matte": case "house25east": case "house25down":return 1;
             case "branch250": case "branch251": case "perch25":return 2;
             case "desk27type":return 3;
+            // Native TrainPixel and the water reflection both request level 0.
+            case "train0": case "train1": case "train2": case "train3":
+            case "mirror0": case "mirror1": case "mirror2": case "mirror3":return 1;
+            // Largest field footprint is 128/76. Leaf cells are ceil(size/2).
+            case "field0": case "field1": case "field2":
+            case "gcan0": case "gcan1": case "gcan2": case "gcan3":
+            case "gcan4": case "gcan5": case "gcan6":return 2;
+            // Ripple reflections use 1.10 for the skyline and 1.28 for the
+            // sky, plus 0.32 for the mountain. Water glints sample 3.6.
+            case "skyline": case "atmos": case "horizon": case "banks":
+            case "scuds": case "fuji":return 3;
+            case "plate":return 5;
             default:return 0;
         }
     }
