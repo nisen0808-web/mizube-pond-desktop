@@ -174,7 +174,44 @@ class CoverageTest {
         Check(fast<slow,"short scan removes unnecessary work");
         Console.WriteLine("PASS RC13 simulated window stacks=4096 full visits="+slow+" early visits="+fast);
     }
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+    static extern uint GetCurrentThreadId();
+    [System.Runtime.InteropServices.DllImport("user32.dll",EntryPoint="PeekMessageW",ExactSpelling=true)]
+    static extern bool Peek(IntPtr msg,IntPtr hwnd,uint low,uint high,uint mode);
+    [System.Runtime.InteropServices.DllImport("user32.dll",EntryPoint="PostThreadMessageW",ExactSpelling=true)]
+    static extern bool Post(uint id,uint msg,IntPtr w,IntPtr l);
+    static void CheckIdleWait(){
+        Exception error=null;
+        var thread=new System.Threading.Thread(new System.Threading.ThreadStart(delegate{
+            IntPtr msg=System.Runtime.InteropServices.Marshal.AllocHGlobal(128);
+            try{
+                const uint token=0x8000+313;
+                var kind=typeof(Host).GetNestedType("Clock",BindingFlags.NonPublic);
+                using(var clock=(IDisposable)Activator.CreateInstance(kind,true)){
+                    var rest=(Action<double>)Delegate.CreateDelegate(typeof(Action<double>),clock,kind.GetMethod("Rest",Any));
+                    // Use an isolated, windowless queue. Never send input to another thread.
+                    Peek(msg,IntPtr.Zero,token,token,0);
+                    var watch=System.Diagnostics.Stopwatch.StartNew();
+                    rest(.050);
+                    long idle=watch.ElapsedMilliseconds;
+                    Check(idle>=10,"empty idle queue must not spin");
+                    Check(Post(GetCurrentThreadId(),token,IntPtr.Zero,IntPtr.Zero),"queue private message");
+                    watch.Restart();
+                    rest(3);
+                    Check(watch.ElapsedMilliseconds<1500,"queued input must interrupt idle wait");
+                    Check(Peek(msg,IntPtr.Zero,token,token,1),"idle wait must not consume messages");
+                    Console.WriteLine("PASS RC13 idle timeout and message wake, empty queue ms="+idle);
+                }
+            }catch(Exception ex){error=ex;}
+            finally{System.Runtime.InteropServices.Marshal.FreeHGlobal(msg);}
+        }));
+        thread.IsBackground=true;
+        thread.Start();
+        Check(thread.Join(10000),"isolated idle clock timeout");
+        if(error!=null)throw error;
+    }
     static void Main(){
+        CheckIdleWait();
         CheckIdleScan();
         var a=new Rectangle(-7680,-72,7680,2088);
         var active=Bind<Func<Rectangle,Rectangle,int,string,bool>>("ApplicationIntersects");
