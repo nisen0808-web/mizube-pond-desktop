@@ -1,4 +1,4 @@
-# 水边的电车 · Mizube Desktop 3.1 RC10
+# 水边的电车 · Mizube Desktop 3.1 RC11
 
 ![水边的电车，富士山下的水塘和列车](https://raw.githubusercontent.com/nisen0808-web/mizube-pond-desktop/v3.0.0/releases/v3.0.0/pond.png)
 
@@ -12,7 +12,24 @@ Windows 10 / 11 x64 动态桌面，原画为 7680 × 2160。程序离线运行�
 
 退出旧版后，双击 `Mizube.exe` 或在预览中点「设为桌面」。首次成功应用时默认开启当前用户登录自启，可以在托盘关闭。运行 `Restore.cmd` 可结束当前桌面。
 
-切回 [RC9](https://github.com/nisen0808-web/mizube-pond-desktop/releases/tag/v3.1.0-rc.9) 或更早版本前，先在 RC10 关闭登录自启，再退出 RC10 并在目标目录启用旧版。移除 RC10 文件夹前请先在 Windows 更换屏保。
+切回 [RC10](https://github.com/nisen0808-web/mizube-pond-desktop/releases/tag/v3.1.0-rc.10) 或更早版本前，先在 RC11 关闭登录自启，再退出 RC11 并在目标目录启用旧版。移除 RC11 文件夹前请先在 Windows 更换屏保。
+
+## RC11 首次加载更快，峰值内存更低
+
+在支持分块纹理的显卡上，原画桌面首次加载 61 张图片时优先解码大图，已经解码的图片可以先上传。正在解码和等待上传的图片合计最多占用 96 MiB 原始像素，长暂停后恢复时最多 152 MiB。每批累计上传约 160 MiB 首级纹理后，程序向驱动提交一次已有指令。这三个数字都不代表整个程序的内存用量。
+
+| 7680 × 2160 原画模式，每版 8 次的中位数 | RC10 | RC11 |
+| --- | ---: | ---: |
+| 场景加载时间 | 1.398 秒 | 1.136 秒 |
+| 进程工作集峰值 | 1,031 MiB | 963 MiB |
+| 进程提交内存峰值 | 1,997 MiB | 1,884 MiB |
+| 加载期间累计 CPU 时间 | 2.023 秒 | 2.156 秒 |
+
+同机分八组交替启动两个版本，每次使用独立进程、硬件 Direct3D 和隐藏窗口。计时从进入桌面场景加载到返回，不包括登录、窗口检测和显示器出图。并行解码缩短了等待，累计 CPU 时间略有增加。结果会随硬件和系统负载变化。
+
+首次加载中途收到取消请求时，程序停止发起新任务，等待已运行的解码完成并释放资源。如分块视图创建失败且显卡设备仍可用，会清理已经创建的视图并回到普通纹理。软件渲染仍使用普通纹理。预览、屏保和应用窗口暂停规则保持不变。
+
+在原画硬件上，首次加载、长暂停后恢复和连续打断后恢复各取九个时刻，两条渲染路径的整帧像素哈希全部一致。Windows 构建另行测试 61 张贴图、取消和恢复、解码异常以及软件渲染。详见 [源码测试说明](desktop/README.txt)。
 
 ## RC10 长暂停后更快恢复
 
@@ -72,7 +89,7 @@ qa\CheckGpu.cmd
 [Windows 构建工作流](.github/workflows/publish-v31.yml) 从同次提交的干净源码包编译，运行 CPU 检查，核对 ZIP、生成构建来源证明并在发布前验证。显卡检查在本机单独运行。EXE 未做 Windows 代码签名。安装 GitHub CLI 后可以验证下载的 Windows 包。
 
 ```sh
-gh attestation verify Mizube_Desktop_3.1_RC10_Windows_x64.zip --repo nisen0808-web/mizube-pond-desktop --signer-workflow nisen0808-web/mizube-pond-desktop/.github/workflows/publish-v31.yml
+gh attestation verify Mizube_Desktop_3.1_RC11_Windows_x64.zip --repo nisen0808-web/mizube-pond-desktop --signer-workflow nisen0808-web/mizube-pond-desktop/.github/workflows/publish-v31.yml
 ```
 
 ## RC6 的改动
