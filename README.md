@@ -1,4 +1,4 @@
-# 水边的电车 · Mizube Desktop 3.1 RC5
+# 水边的电车 · Mizube Desktop 3.1 RC6
 
 ![水边的电车，富士山下的水塘和列车](https://raw.githubusercontent.com/nisen0808-web/mizube-pond-desktop/v3.0.0/releases/v3.0.0/pond.png)
 
@@ -12,7 +12,7 @@ Windows 10 / 11 x64 动态桌面，原画为 7680 × 2160。程序离线运行�
 
 退出旧版后，双击 `Mizube.exe` 或在预览中点「设为桌面」。首次成功应用时默认开启当前用户登录自启，可以在托盘关闭。运行 `Restore.cmd` 可结束当前桌面。
 
-RC5 的登录项带有版本信息。直接运行旧版时，旧版可能提示已有同名快捷方式并保留它。要恢复 [RC4](https://github.com/nisen0808-web/mizube-pond-desktop/releases/tag/v3.1.0-rc.4) 或更早版本的登录启动，请先运行 RC5 的 `DisableStartup.cmd`，再退出 RC5，在目标目录运行旧版并开启自启。
+RC5 起登录项带有版本信息。回退到 [RC5](https://github.com/nisen0808-web/mizube-pond-desktop/releases/tag/v3.1.0-rc.5) 或更早版本前，先运行 RC6 的 `DisableStartup.cmd`，再退出 RC6，在目标目录运行旧版并开启自启。
 
 ## 3.1 的主要变化
 
@@ -42,8 +42,15 @@ qa\CheckGpu.cmd
 [Windows 构建工作流](.github/workflows/publish-v31.yml) 从同次提交的干净源码包编译，运行 CPU 检查，核对 ZIP、生成构建来源证明并在发布前验证。显卡检查在本机单独运行。EXE 未做 Windows 代码签名。安装 GitHub CLI 后可以验证下载的 Windows 包。
 
 ```sh
-gh attestation verify Mizube_Desktop_3.1_RC5_Windows_x64.zip --repo nisen0808-web/mizube-pond-desktop --signer-workflow nisen0808-web/mizube-pond-desktop/.github/workflows/publish-v31.yml
+gh attestation verify Mizube_Desktop_3.1_RC6_Windows_x64.zip --repo nisen0808-web/mizube-pond-desktop --signer-workflow nisen0808-web/mizube-pond-desktop/.github/workflows/publish-v31.yml
 ```
+
+## RC6 的改动
+
+- 桌面和预览按可见面积调节。普通不透明窗口遮住至少 95% 且仍能看见部分画面时，临时限制到 30 帧。完全遮挡时暂停。画面重新可见时沿用原画质和帧率偏好。
+- 桌面进程使用低于正常的 CPU 优先级，硬件设备请求较低的 GPU 调度优先级。连续两秒内反复未赶上目标时，临时限制到 60 或 30 帧，20 秒后重新尝试。软件渲染有独立的像素预算，7680 × 2160 下最多 6 帧。画质切换中断时逐步延长重试间隔，避免短时间重复加载纹理。
+- 托盘可开启「记录性能（本次运行，仅本机）」。默认关闭。每 30 秒在 `%LOCALAPPDATA%\Mizube Desktop\performance.csv` 记录提交间隔、播放状态、CPU、内存、句柄和显存。只保留当前和上一份，各最多 512 KiB。无法读取的指标显示 NA。不会保存窗口标题、屏幕内容或上传日志。
+- 画面素材、着色器和默认画质沿用 RC5。隐藏窗口的帧率只反映提交节奏，长时间运行的实际表现还需结合用户桌面的记录判断。
 
 ## RC5 的改动
 

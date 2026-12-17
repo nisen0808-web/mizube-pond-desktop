@@ -50,15 +50,28 @@ public static partial class Host {
         return false;
     }
 
-    static bool Covered(IntPtr iconRoot,Rectangle area){
-        if(iconRoot==Z || area.Width<=0 || area.Height<=0)return false;
+    // SubtractFrame leaves disjoint rectangles. Only throttle a nonempty
+    // remainder of at most 5%, never a partial or over-budget calculation.
+    static bool MostlyCovered(List<Rectangle> visible,Rectangle area){
+        if(visible.Count==0 || visible.Count>MaxFragments || area.Width<=0 || area.Height<=0)return false;
+        long budget=(long)area.Width*area.Height/20;
+        foreach(var part in visible){
+            budget-=(long)part.Width*part.Height;
+            if(budget<0)return false;
+        }
+        return true;
+    }
+
+    static bool Covered(IntPtr anchor,Rectangle area,out bool mostlyCovered){
+        mostlyCovered=false;
+        if(anchor==Z || area.Width<=0 || area.Height<=0)return false;
         var visible=new List<Rectangle>{area};
-        // Only siblings above the icon host can count. Walk upwards once,
-        // bounded like Follows in case the shell changes during enumeration.
-        IntPtr h=iconRoot;
+        // Walk only siblings above the desktop icon host or preview form.
+        // Bound the walk like Follows in case the shell changes underneath us.
+        IntPtr h=anchor;
         for(int n=0;n<512;n++){
             h=GetWindow(h,3); // GW_HWNDPREV
-            if(h==Z || h==iconRoot)break;
+            if(h==Z || h==anchor)break;
             if(!IsWindowVisible(h) || IsIconic(h))continue;
             RC r;
             if(!GetWindowRect(h,out r))continue;
@@ -77,8 +90,9 @@ public static partial class Host {
             if(CoversWorkArea(area,frame,style,false))return true;
             SubtractFrame(visible,frame);
             if(visible.Count==0)return true;
-            if(visible.Count>MaxFragments)break;
+            if(visible.Count>MaxFragments)return false;
         }
+        mostlyCovered=MostlyCovered(visible,area);
         return false;
     }
 }

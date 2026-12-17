@@ -135,10 +135,45 @@ class ResumeTest {
         Check(Get(queue,"ready")==null && (double)Get(queue,"due")==142,"stale retry cannot change new deadline");
         Frame(queue,warp,142,view);
         WaitForWorker(queue);
+#if INACTIVE_DESKTOP
+        InactiveDesktop.SimulateVisible();
+#endif
         var replacement=Frame(queue,warp,144,view);
         Check(replacement!=null && !replacement.Software,"hardware took over after cancellations");
         Set(run,"renderer",replacement);
         warp.Dispose();
+    }
+    static void InterruptedQuality(object run,object queue,Renderer active,Panel view){
+        Renderer.EfficientGraphics=true;
+        Call(run,"RefreshGraphics");
+        double now=(double)Get(queue,"due");
+        foreach(int delay in new[]{2,4,8,16,32,45,45}){
+            // Interrupt at the queue boundary so retries cost no real decodes.
+            lock(Get(queue,"gate")){
+                Frame(queue,active,now,view);
+                Check((bool)Get(queue,"working"),"quality retry starts on schedule");
+                Call(run,"Suspend",true);
+            }
+            WaitForWorker(queue);
+            Call(run,"Suspend",false);
+            now+=delay;
+            for(int i=3;i>0;i--){
+                Call(run,"Suspend",true);Call(run,"Suspend",false);
+                Frame(queue,active,now-i*.25,view);
+                Check((double)Get(queue,"due")==now && !(bool)Get(queue,"working") && Get(queue,"ready")==null,
+                      "visibility churn neither reloads textures nor slides quality retry");
+            }
+        }
+        // A new selection bypasses the old deadline and resets the backoff.
+        Call(queue,"Invalidate",now-1,false);
+        Frame(queue,active,now-1,view);
+        WaitForWorker(queue);
+        var candidate=(Renderer)Get(queue,"ready");
+        Check(candidate!=null && (bool)Get(candidate,"efficient"),"quality candidate prepared immediately");
+        Call(run,"Toggle");
+        Check(Get(queue,"ready")==null && (IntPtr)Get(candidate,"device")==IntPtr.Zero &&
+              (double)Get(queue,"due")==now+1,"manual pause releases quality candidate with short retry");
+        Renderer.EfficientGraphics=false;
     }
     static void ExerciseRecovery(object run){
         var win=(Form)Nested("Player",run);
@@ -160,13 +195,7 @@ class ResumeTest {
         }
         InterruptedRetries(run,queue,warp,view);
         var active=(Renderer)Get(run,"renderer");
-        Renderer.EfficientGraphics=true;
-        Call(run,"RefreshGraphics");
-        Frame(queue,active,145,view);
-        Call(run,"Toggle");
-        WaitForWorker(queue);
-        Check(Get(queue,"ready")==null && (double)Get(queue,"due")==0,"cancelled quality change can restart promptly");
-        Renderer.EfficientGraphics=false;
+        InterruptedQuality(run,queue,active,view);
         // Surface is still valid, but the underlying device is gone.
         active.Dispose();
         bool detected=false;
@@ -185,6 +214,10 @@ class ResumeTest {
               "paused redraw advances neither clock");
     }
     [STAThread] static int Main(){
+        try{return Run();}
+        catch(Exception e){Console.Error.WriteLine(e);return 1;}
+    }
+    static int Run(){
         using(var run=(IDisposable)Nested("Runner",true,null,null)){
             ExercisePower(run);ExerciseRecovery(run);
         }

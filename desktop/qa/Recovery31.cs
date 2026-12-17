@@ -138,6 +138,22 @@ class Recovery31 {
             Require(Get(queue,"ready")==null,"cancelled worker discarded");
             Console.WriteLine("PASS late result discarded on cancellation");
             Frame(queue,warp,136,win.Handle);
+#if INACTIVE_DESKTOP
+            WaitForWorker(queue);
+            var first=(Renderer)Get(queue,"ready");
+            Require(first!=null,"actual candidate ready");
+            using(var attempt=Frame(queue,warp,136.5,win.Handle)){
+                if(attempt==null){
+                    Require((bool)typeof(Renderer).GetProperty("Occluded",Any).GetValue(first,null) &&
+                            (double)Get(queue,"due")==138 && (IntPtr)Get(first,"device")==IntPtr.Zero,
+                            "reject real occluded present, dispose and schedule retry");
+                    Console.WriteLine("PASS real occlusion kept WARP active and released candidate");
+                }else Require(!attempt.Software,"real visible hardware");
+            }
+            Call(queue,"Invalidate",138d,false);
+            InactiveDesktop.SimulateVisible();
+            Frame(queue,warp,138,win.Handle);
+#endif
             WaitForWorker(queue);
             using(var replacement=Frame(queue,warp,145,win.Handle)){
                 Require(replacement!=null && !replacement.Software,"hardware first present");

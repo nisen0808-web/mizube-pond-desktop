@@ -58,6 +58,7 @@ internal sealed class RendererChange {
     bool working,interrupted;
     Renderer ready;
     double due,resumeDue;
+    double qualityRetry=InterruptedInterval;
 
     internal void Invalidate(double now,bool defer){
         Cancel(defer?now+Interval:now);
@@ -74,6 +75,7 @@ internal sealed class RendererChange {
             if(next.HasValue){
                 ++generation;
                 due=next.Value;
+                qualityRetry=InterruptedInterval;
             }else{
                 interrupted=true;
                 if(discard!=null)due=resumeDue;
@@ -123,9 +125,11 @@ internal sealed class RendererChange {
             if(fresh==null){
                 if(!working && now>=due){
                     due=now+Interval;
-                    // Limit repeated pause/resume churn from the original
-                    // start time. Never slide this deadline on another pause.
-                    resumeDue=quality?0:now+InterruptedInterval;
+                    // A cancelled quality change may already have decoded every
+                    // texture. Back off only when another load actually starts.
+                    // Repeated visibility changes never slide this deadline.
+                    resumeDue=now+(quality?qualityRetry:InterruptedInterval);
+                    if(quality)qualityRetry=Math.Min(Interval,qualityRetry*2);
                     interrupted=false;
                     // A quality change on WARP may stay on WARP. A hardware
                     // retry must never spend seconds constructing a second WARP.

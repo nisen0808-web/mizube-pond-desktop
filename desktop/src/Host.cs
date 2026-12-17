@@ -435,9 +435,31 @@ public static partial class Host
         Renderer renderer;
         readonly RendererChange replacement=new RendererChange();
         DesktopPower power;
+        LoadGuard guard;
+        PerformanceLog recording;
+        double samplePoll;
+        void SamplePerformance(double now){
+            if(recording.Failed){
+                recording=null;
+                if(tray!=null)tray.ShowBalloonTip(4000,Title,"未能写入性能记录，已停止采样。",ToolTipIcon.Warning);
+                return;
+            }
+            string state=power!=null && power.Hidden?"sleep":paused?"paused":
+                         renderer==null || layer==null?"loading":covered?"covered":
+                         renderer.Occluded?"occluded":mostlyCovered?"sliver":guard.Limit(now)>0?"throttled":"visible";
+            string mode=renderer==null?"none":renderer.Software?"warp":
+                        renderer.BackgroundGpu?"hardware-low":"hardware";
+            if(renderer!=null){
+                if(renderer.UsesEfficientGraphics)mode+="-efficient";
+                if(renderer.Bc7Textures>0)mode+="-bc7";
+            }
+            int sync;
+            double target=(state=="visible" || state=="sliver" || state=="throttled")?1/FramePeriod(now,out sync):0;
+            recording.Poll(now,state,mode,width,height,target);
+        }
         string target,preferred;
         double nextProbe,powerPoll;
-        bool covered,started;
+        bool covered,mostlyCovered,started;
         int hz=60,cap=120,width,height,tries;
         bool evenCadence=true,adaptive,secondary;
         double refresh=60,scheduledPeriod,priorWake;
@@ -459,6 +481,8 @@ public static partial class Host
         }
         public void Toggle() {
             FreezeAt(clock.Now); paused=!paused;dirty=true;
+            guard.Reset();
+            if(recording!=null)recording.Break();
             if(paused)replacement.CancelForPause();
             if(tray!=null) {
                 tray.Text=Title+(paused?"  ·  已暂停":"  ·  正在播放");
@@ -556,7 +580,21 @@ public static partial class Host
             };
             menu.Items.Add(login);
 #endif
+            var log=new ToolStripMenuItem("记录性能（本次运行，仅本机）");
+            log.Click+=delegate{
+                if(recording!=null){recording=null;return;}
+                string settings=DesktopPreferences.DefaultPath;
+                if(String.IsNullOrEmpty(settings)){
+                    tray.ShowBalloonTip(4000,Title,"无法找到本地数据目录。",ToolTipIcon.Warning);
+                    return;
+                }
+                recording=new PerformanceLog(System.IO.Path.Combine(System.IO.Path.GetDirectoryName(settings),"performance.csv"),clock.Now);
+                samplePoll=0;
+                tray.ShowBalloonTip(5000,Title,"每 30 秒记录一次。文件保存在 %LOCALAPPDATA%\\Mizube Desktop。",ToolTipIcon.Info);
+            };
+            menu.Items.Add(log);
             menu.Opening+=delegate{
+                log.Checked=recording!=null;
 #if !TEST
                 try{login.Checked=AutoLaunch.CurrentUser().Read()==AutoLaunch.State.Current;}
                 catch{login.Checked=false;}
@@ -565,7 +603,9 @@ public static partial class Host
                 even.Checked=evenCadence;quiet.Checked=adaptive;
                 int divisor;
                 double planned=1/FramePeriod(clock.Now,out divisor);
-                targetRate.Text=String.Format("当前目标 {0:0.##} 帧/秒",planned);
+                targetRate.Text=paused||suspended?"当前已暂停":
+                    String.Format(mostlyCovered?"大部分画面被遮挡，最高 {0:0.##} 帧/秒":
+                        guard.Limit(clock.Now)>0?"暂时降负载，最高 {0:0.##} 帧/秒":"当前目标 {0:0.##} 帧/秒",planned);
                 frameRate.Text=renderer!=null&&renderer.Software?"帧率上限（软件渲染，最高 30 帧）":"帧率上限（当前屏幕 "+hz+" Hz）";
                 if(power!=null && power.Limit!=0 && renderer!=null && !renderer.Software)
                     frameRate.Text=power.Limit==30?"帧率上限（省电模式，最高 30 帧）":"帧率上限（电池供电，最高 60 帧）";
@@ -652,6 +692,8 @@ public static partial class Host
         void Suspend(bool sleep) {
             if(sleep==suspended)return;
             FreezeAt(clock.Now);suspended=sleep;dirty=true;
+            guard.Reset();
+            if(recording!=null)recording.Break();
             if(sleep)replacement.CancelForPause();
             next=0;
         }
@@ -661,6 +703,10 @@ public static partial class Host
                 throw new InvalidOperationException("暂停期间显卡设备已重置。");
             if(preview) {
                 covered=win.WindowState==FormWindowState.Minimized;
+                mostlyCovered=false;
+                // Hidden test surfaces have no desktop z-order to inspect.
+                if(!covered && win.Visible)
+                    covered=Covered(win.Handle,win.surface.RectangleToScreen(win.surface.ClientRectangle),out mostlyCovered);
                 if(clock.Now-attachedAt>10)tries=0;
                 Screen display=Screen.FromControl(win);
                 target=display.DeviceName;secondary=!display.Primary;refresh=RefreshRate(display);hz=(int)Math.Round(refresh);
@@ -674,7 +720,7 @@ public static partial class Host
                     layer.Place(s.Bounds,true);
                     dirty=true;
                 }
-                covered=Covered(layer.desk.iconRoot,s.WorkingArea);
+                covered=Covered(layer.desk.iconRoot,s.WorkingArea,out mostlyCovered);
                 if(clock.Now-attachedAt>10)tries=0;
             }
             renderer.SetOutput(secondary?target:null);
@@ -682,14 +728,26 @@ public static partial class Host
         double FramePeriod(double now,out int sync){
             int limit=DesktopPower.EffectiveCap(cap,power==null?0:power.Limit);
             if(!preview && adaptive)limit=TrainCap(position+Delta(now),limit);
+            if(mostlyCovered)limit=DesktopPower.EffectiveCap(limit,30);
+            limit=DesktopPower.EffectiveCap(limit,guard.Limit(now));
             bool software=renderer!=null && renderer.Software;
-            return evenCadence ? Cadence(refresh,limit,software,out sync)
-                               : FixedCadence(refresh,limit,software,out sync);
+            double period=evenCadence ? Cadence(refresh,limit,software,out sync)
+                                      : FixedCadence(refresh,limit,software,out sync);
+            if(software){
+                // Keep WARP below ~100 million output pixels/s (6 fps at
+                // 7680x2160). Wait one refresh and let the host timer handle
+                // the rest rather than blocking a secondary for >120 ms.
+                const double pixelsPerSecond=1920*1080*48;
+                period=Math.Max(period,(double)width*height/pixelsPerSecond);
+                sync=1;
+            }
+            return period;
         }
         void Step() {
             double now=clock.Now;
             if(!preview) {
                 if(stop.WaitOne(0)){End();return;}
+                if(recording!=null && now>=samplePoll){SamplePerformance(now);samplePoll=now+1;}
                 if(activate.WaitOne(0))ShowMenu();
             }
             if(power!=null) {
@@ -755,9 +813,11 @@ public static partial class Host
                 var old=renderer;renderer=fresh;old.Dispose();
                 dirty=true;
             }
+            if(recording!=null && !renderer.Occluded)recording.Frame(clock.Now);
             if(!dirty && !paused && !renderer.Occluded) {
                 bool waited=secondary?renderer.OutputSynced:renderer.CompositorSynced;
                 double wake=clock.Now;
+                if(!renderer.Software)guard.Submitted(wake,period);
                 next=AlignDeadline(next,period,wake,evenCadence,secondary,waited,renderer.CompositorWait,priorWake);
                 priorWake=evenCadence && !secondary && waited && renderer.CompositorWait>=.03*period ? wake:0;
             }else priorWake=0;
@@ -796,6 +856,9 @@ public static partial class Host
                 Load(win.surface.Handle,Math.Max(1,win.surface.Width),Math.Max(1,win.surface.Height));
                 Seek(5.0);
             }else{
+                // Yield CPU time to interactive applications during WARP or texture loads.
+                try{using(var process=Process.GetCurrentProcess())process.PriorityClass=ProcessPriorityClass.BelowNormal;}
+                catch(Win32Exception){}catch(InvalidOperationException){}catch(UnauthorizedAccessException){}
                 BuildTray();
             }
             Application.Idle+=Idle;

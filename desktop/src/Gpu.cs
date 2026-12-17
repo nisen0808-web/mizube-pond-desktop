@@ -66,6 +66,10 @@ public sealed unsafe partial class Renderer : IDisposable {
     static extern int DwmFlush();
     const int StatusOccluded=0x087A0001, PresentTest=1;
     internal bool Occluded {get; private set;}
+#if TEST
+    // Only Check.exe exposes the optional test transport for inactive desktops.
+    public static Func<int,int> TestPresentResult;
+#endif
     internal bool CompositorSynced {get; private set;}
     internal double CompositorWait {get; private set;}
     internal bool ProbeVisibility(){
@@ -83,6 +87,9 @@ public sealed unsafe partial class Renderer : IDisposable {
         // clock. The host already has an absolute timer for the requested cap.
         CompositorSynced=false;OutputSynced=false;CompositorWait=0;
         int rc=submit(chain,0,flags);
+#if TEST
+        if(TestPresentResult!=null)rc=TestPresentResult(rc);
+#endif
         Occluded=rc==StatusOccluded;
         if(vsync!=0 && rc==0 && !WaitForOutput(SyncInterval)) {
             long start=System.Diagnostics.Stopwatch.GetTimestamp();
@@ -99,6 +106,18 @@ public sealed unsafe partial class Renderer : IDisposable {
         }
         lastWaitTick=0;
         return rc;
+    }
+    // Hint only, scoped to Mizube's own D3D device. Leave the driver default
+    // untouched on systems which do not accept a relative scheduling priority.
+    delegate int Priority(IP device,int priority);
+    internal bool BackgroundGpu {get;private set;}
+    void YieldGpu(){
+        Guid id=new Guid("54ec77fa-1377-44e6-8c32-88fd5f44c84c"); // IDXGIDevice
+        IP dxgi=Nil;
+        try{
+            if(Marshal.QueryInterface(device,ref id,out dxgi)==0 && dxgi!=Nil)
+                BackgroundGpu=Method<Priority>(dxgi,10)(dxgi,-2)==0;
+        }finally{Drop(ref dxgi);}
     }
     IP last;
     public bool Software {get;private set;}
@@ -121,6 +140,7 @@ public sealed unsafe partial class Renderer : IDisposable {
             }
             Check(result,"Direct3D 11");
             device=d; context=c; swap=s;
+            if(!Software)YieldGpu();
             bind=Method<Bind>(c,8); update=Method<Update>(c,48); issue=Method<Issue>(c,13);
             if(s!=Nil)submit=Method<Present>(s,8);
             LoadShaders();

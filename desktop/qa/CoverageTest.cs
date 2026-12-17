@@ -22,6 +22,62 @@ class CoverageTest {
         foreach(var tile in tiles)if(Hits(visible,tile))Cut(visible,tile);
         return visible.Count==0;
     }
+    static void CheckExposure(Rectangle area){
+        var mostly=Bind<Func<List<Rectangle>,Rectangle,bool>>("MostlyCovered");
+        foreach(int gap in new[]{0,1,8,64,384,385,768,3840}){
+            var visible=new List<Rectangle>{area};
+            Cut(visible,new Rectangle(area.Left,area.Top,3840,area.Height));
+            Cut(visible,new Rectangle(area.Left+3840+gap,area.Top,3840,area.Height));
+            Check((visible.Count==0)==(gap==0),"pause for zero gap only");
+            Check(mostly(visible,area)==(gap>0 && gap<=384),"95% threshold at "+gap+" columns");
+        }
+        // Two visible strips must be counted together, ignoring duplicates.
+        var parts=new List<Rectangle>{area};
+        var middle=new Rectangle(area.Left+192,area.Top,area.Width-385,area.Height);
+        Cut(parts,middle);Cut(parts,middle);
+        Check(!mostly(parts,area),"separate gaps over budget");
+        Cut(parts,new Rectangle(area.Left,area.Top,1,area.Height));
+        Check(mostly(parts,area),"exact threshold across multiple gaps");
+        parts.Clear();
+        for(int i=0;i<257;i++)parts.Add(new Rectangle(area.Left+i,area.Top,1,1));
+        Check(!mostly(parts,area),"fragment limit must fail open");
+    }
+
+    const BindingFlags Any=BindingFlags.Instance|BindingFlags.NonPublic|BindingFlags.Public;
+    static void Rate(object run,bool mostly,int width,int height,int cap,double fps,int sync){
+        var runner=run.GetType();
+        runner.GetField("mostlyCovered",Any).SetValue(run,mostly);
+        runner.GetField("width",Any).SetValue(run,width);
+        runner.GetField("height",Any).SetValue(run,height);
+        runner.GetField("cap",Any).SetValue(run,cap);
+        var args=new object[]{0.0,0};
+        double period=(double)runner.GetMethod("FramePeriod",Any).Invoke(run,args);
+        Check(Math.Abs(1/period-fps)<.0001 && (int)args[1]==sync,"expected "+fps+" fps, sync "+sync);
+        Check((int)runner.GetField("cap",Any).GetValue(run)==cap,"preserve chosen cap");
+    }
+    static void CheckPacing(){
+        // FramePeriod only reads fields. Avoid constructing a form or a D3D device.
+        var runner=typeof(Host).GetNestedType("Runner",BindingFlags.NonPublic);
+        var warp=System.Runtime.Serialization.FormatterServices.GetUninitializedObject(typeof(Renderer));
+        typeof(Renderer).GetProperty("Software").GetSetMethod(true).Invoke(warp,new object[]{true});
+        foreach(bool preview in new[]{false,true})foreach(bool even in new[]{false,true}){
+            var run=System.Runtime.Serialization.FormatterServices.GetUninitializedObject(runner);
+            runner.GetField("preview",Any).SetValue(run,preview);
+            runner.GetField("evenCadence",Any).SetValue(run,even);
+            runner.GetField("refresh",Any).SetValue(run,120.0);
+            Rate(run,false,7680,2160,120,120,1);
+            Rate(run,true,7680,2160,120,30,4);
+            Rate(run,true,7680,2160,0,30,4);
+            Rate(run,false,7680,2160,60,60,2);
+            runner.GetField("renderer",Any).SetValue(run,warp);
+            Rate(run,false,1920,1080,120,30,1);
+            Rate(run,false,3840,2160,120,12,1);
+            Rate(run,true,7680,2160,120,6,1);
+            Rate(run,false,7680,2160,120,6,1);
+            runner.GetField("renderer",Any).SetValue(run,null);
+            Rate(run,false,7680,2160,120,120,1);
+        }
+    }
     static void ComparePixels(){
         // Independent oracle on a small translated screen. Every visible pixel
         // must belong to exactly one remainder, even when frames overlap.
@@ -66,7 +122,9 @@ class CoverageTest {
         var box=new Rectangle(Point.Empty,a.Size);
         Check(Shape(0,Rectangle.Empty,a.Size) && Shape(2,box,a.Size),"whole rectangles");
         Check(!Shape(1,box,a.Size) && !Shape(3,box,a.Size) && !Shape(2,left,a.Size),"empty, irregular or partial region");
+        CheckExposure(a);
+        CheckPacing();
         ComparePixels();
-        Console.WriteLine("PASS coverage: snapped, tiled, gaps, transparency, shell, custom regions and 4000 randomized subtractions");
+        Console.WriteLine("PASS coverage: windows, 95% throttle, desktop/preview pacing, WARP budget and 4000 randomized subtractions");
     }
 }
