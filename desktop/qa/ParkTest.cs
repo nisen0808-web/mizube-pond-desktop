@@ -113,6 +113,19 @@ class ParkTest {
             Set(run,"windowPaused",false);Step(run);Wait(queue);
             var stale=(Renderer)Get(queue,"ready");
             Require(stale!=null,"ready candidate");
+            // A window returns after a full decode but before the main thread
+            // can take the result. No second park is reached in this case.
+            Set(run,"firstParkHandles",-720);
+            Set(run,"windowPaused",true);Step(run);
+            Require((bool)Get(run,"keepWarm") && !(bool)Get(run,"waking") &&
+                    Get(queue,"ready")==stale && Get(run,"renderer")==first &&
+                    scene==(double)Get(run,"position") && sky==(double)Get(run,"skyPosition"),
+                    "interrupted wake guarded without a new park or a frame");
+            Call(run,"Toggle");Step(run);Call(run,"Toggle");Step(run);
+            Require(Get(queue,"ready")==stale,"manual pause preserves the protected candidate");
+            Set(run,"windowPaused",false);
+            Set(run,"firstParkHandles",0);Set(run,"keepWarm",false);
+            Set(queue,"PreferTiles",false);
             Renderer.EfficientGraphics=true;Call(run,"RefreshGraphics");
             Require((IntPtr)Get(stale,"device")==IntPtr.Zero,"changed quality retires old candidate");
             Step(run);Wait(queue);Step(run);

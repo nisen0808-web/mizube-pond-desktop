@@ -31,11 +31,12 @@ public sealed unsafe partial class Renderer {
             if(stream!=null)stream.Dispose();
         }
     }
-    void LoadTextures(Func<bool> cancelled){
+    void LoadTextures(Func<bool> cancelled,bool preferTiles){
         var assembly=Assembly.GetExecutingAssembly();
         var names=new List<string>();
         foreach(var n in assembly.GetManifestResourceNames())
             if(n!="SaverPreview.png" && n.EndsWith(".png",StringComparison.Ordinal))names.Add(n);
+        if(preferTiles)TryTiles(names,cancelled);
         // Bound simultaneous decodes; only the owning thread touches D3D.
         int max=Math.Max(1,Math.Min(3,Environment.ProcessorCount));
         for(int start=0;start<names.Count;start+=max){
@@ -48,7 +49,8 @@ public sealed unsafe partial class Renderer {
                 });
                 foreach(var d in batch){
                     if(cancelled!=null && cancelled())throw new OperationCanceledException();
-                    textures.Add(d.id,UploadOptional(d.id,d.data));
+                    if(tiles!=null)tiles.Upload(d,true);
+                    else textures.Add(d.id,UploadOptional(d.id,d.data));
                     if(d.plan!=null)croppedCells.Add(d.id,d.plan);
                 }
             }finally{foreach(var d in batch)if(d!=null)d.Dispose();}

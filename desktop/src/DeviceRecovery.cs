@@ -59,6 +59,8 @@ internal sealed class RendererChange {
     Renderer ready;
     Exception wakeFailure;
     internal bool Busy {get{lock(gate)return working;}}
+    internal bool Pending {get{lock(gate)return working || ready!=null;}}
+    internal volatile bool PreferTiles;
     double due,resumeDue;
     double qualityRetry=InterruptedInterval;
 
@@ -103,7 +105,7 @@ internal sealed class RendererChange {
         try {
             fresh=new Renderer(IntPtr.Zero,4,4,hardwareOnly,delegate {
                 lock(gate)return ticket!=generation || interrupted;
-            });
+            },waking && PreferTiles);
         } catch(OperationCanceledException) {
             lock(gate)CanContinue(ticket);
         } catch(Exception e) {

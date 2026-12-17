@@ -470,7 +470,7 @@ public static partial class Host
             string state=yielding?"saver":power!=null && power.Hidden?"sleep":waking?"loading":paused?"paused":
                          renderer==null || layer==null?"loading":covered?"covered":windowPaused?"window":
                          renderer.Occluded?"occluded":mostlyCovered?"sliver":guard.Limit(now)>0?"throttled":"visible";
-            string mode=renderer==null?"none":renderer.Parked?"parked":renderer.Software?"warp":
+            string mode=renderer==null?"none":renderer.Parked?(RetainingWake?"retained":"parked"):renderer.Software?"warp":
                         renderer.BackgroundGpu?"hardware-low":"hardware";
             if(renderer!=null && !renderer.Parked){
                 if(renderer.UsesEfficientGraphics)mode+="-efficient";
@@ -491,16 +491,32 @@ public static partial class Host
         bool keepWarm;
         // Some hardware stacks leave kernel handles behind even after every
         // D3D reference is released. Bound optional reloads on those systems.
-        // Compare at the same point in each cycle, before freeing the scene.
+        // Also check interrupted wakes. A parked renderer can survive many
+        // complete decode attempts without reaching the next park deadline.
         bool CanPark(){
             try{
                 int current;
                 using(var p=Process.GetCurrentProcess())current=p.HandleCount;
                 if(firstParkHandles==0)firstParkHandles=current;
+                if(current-firstParkHandles>=128)replacement.PreferTiles=true;
                 if(current-firstParkHandles>=720)keepWarm=true;
             }catch(Win32Exception){keepWarm=true;}
             catch(InvalidOperationException){keepWarm=true;}
             return !keepWarm;
+        }
+        bool RetainingWake {
+            get{return keepWarm && !waking && renderer!=null && renderer.Parked &&
+                (replacement.Pending || renderer.PoolLoading);}
+        }
+        void PauseReload(){
+            bool parked=renderer!=null && renderer.Parked;
+            if(waking && parked && !keepWarm)CanPark();
+            waking=false;
+            if(parked && !keepWarm && renderer.PoolLoading)renderer.DropPool();
+            // A guarded wake may finish offscreen. Leave its single candidate
+            // in the queue until we actually need a frame. During a reentrant
+            // attach the queue is empty, so still interrupt the handoff.
+            if(!RetainingWake)replacement.CancelForPause();
         }
         double windowPoll,resumeAfter;
         Rectangle workArea;
@@ -527,7 +543,7 @@ public static partial class Host
             FreezeAt(clock.Now); paused=!paused;dirty=true;
             guard.Reset();
             if(recording!=null)recording.Break();
-            if(paused)replacement.CancelForPause();
+            if(paused)PauseReload();
             if(tray!=null) {
                 tray.Text=Title+(paused?"  ·  已暂停":"  ·  正在播放");
                 pause.Text=paused?"继续播放":"暂停";
@@ -661,7 +677,8 @@ public static partial class Host
                     String.Format(mostlyCovered?"大部分画面被遮挡，最高 {0:0.##} 帧/秒":
                         guard.Limit(clock.Now)>0?"暂时降负载，最高 {0:0.##} 帧/秒":"当前目标 {0:0.##} 帧/秒",planned);
                 frameRate.Text=renderer!=null&&renderer.Software?"帧率上限（软件渲染，最高 30 帧）":"帧率上限（当前屏幕 "+hz+" Hz）";
-                if(!waking && renderer!=null && renderer.Parked)targetRate.Text+="（已释放场景纹理）";
+                if(RetainingWake)targetRate.Text+="（句柄保护，保留恢复资源）";
+                else if(!waking && renderer!=null && renderer.Parked)targetRate.Text+="（已释放场景纹理）";
                 else if(keepWarm)targetRate.Text+="（句柄保护，保留纹理）";
                 if(power!=null && power.Limit!=0 && renderer!=null && !renderer.Software)
                     frameRate.Text=power.Limit==30?"帧率上限（省电模式，最高 30 帧）":"帧率上限（电池供电，最高 60 帧）";
@@ -694,6 +711,7 @@ public static partial class Host
         void ShowMenu(){if(menu!=null&&!menu.Visible)menu.Show(Cursor.Position);}
         void RefreshGraphics(){
             replacement.Invalidate(clock.Now,false);
+            if(renderer!=null && renderer.PoolLoading)renderer.DropPool();
         }
         void Release() {
             waking=false;parkAt=0;
@@ -757,7 +775,7 @@ public static partial class Host
         }
         void Hold(double now,double wait){
             if(!preview && layer!=null && renderer!=null){
-                if(waking){replacement.CancelForPause();waking=false;}
+                if(waking)PauseReload();
                 if(!renderer.Parked && !keepWarm){
                     if(parkAt==0)parkAt=now+ParkDelay;
                     if(now>=parkAt && CanPark()){
@@ -772,10 +790,25 @@ public static partial class Host
             if(!waking)Suspend(true);
             waking=true;
             var size=layer.bounds.Size;
-            var fresh=replacement.TryWake(layer.Handle,size.Width,size.Height,
-                                           secondary?target:null,position,skyPosition);
-            if(fresh==null){clock.Wait(.025);return;}
-            var old=renderer;renderer=fresh;old.Dispose();
+            if(renderer.Pooled && renderer.MatchesSettings){
+                if(!renderer.Refill()){clock.Wait(.006);return;}
+                renderer.Resize(size.Width,size.Height);
+                renderer.SetOutput(secondary?target:null);
+                if(!waking){
+                    // Resize can dispatch a synchronous suspend. The refill
+                    // is complete, but no new frame may be submitted yet.
+                    width=size.Width;height=size.Height;parkAt=0;
+                    replacement.Invalidate(clock.Now,renderer.MatchesSettings);
+                    poll=0;dirty=needsStill=true;
+                    return;
+                }
+                renderer.Draw(position,skyPosition,false);
+            }else{
+                var fresh=replacement.TryWake(layer.Handle,size.Width,size.Height,
+                                               secondary?target:null,position,skyPosition);
+                if(fresh==null){clock.Wait(.025);return;}
+                var old=renderer;renderer=fresh;old.Dispose();
+            }
             waking=false;parkAt=0;width=size.Width;height=size.Height;
             replacement.Invalidate(clock.Now,renderer.MatchesSettings);
             needsStill=renderer.Occluded && power!=null;dirty=false;
@@ -785,12 +818,11 @@ public static partial class Host
             poll=0;
         }
         void Suspend(bool sleep) {
-            if(sleep && waking){replacement.CancelForPause();waking=false;}
+            if(sleep && (waking || !suspended))PauseReload();
             if(sleep==suspended)return;
             FreezeAt(clock.Now);suspended=sleep;dirty=true;
             guard.Reset();
             if(recording!=null)recording.Break();
-            if(sleep)replacement.CancelForPause();
             next=0;
         }
         void Survey() {

@@ -128,7 +128,9 @@ public sealed unsafe partial class Renderer : IDisposable {
     static void Drop(ref IP handle) { if(handle!=Nil){ Marshal.Release(handle); handle=Nil; } }
     public Renderer(IP hwnd,int w,int h) : this(hwnd,w,h,false) {}
     internal Renderer(IP hwnd,int w,int h,bool hardwareOnly) : this(hwnd,w,h,hardwareOnly,null) {}
-    internal Renderer(IP hwnd,int w,int h,bool hardwareOnly,Func<bool> cancelled) {
+    internal Renderer(IP hwnd,int w,int h,bool hardwareOnly,Func<bool> cancelled)
+        :this(hwnd,w,h,hardwareOnly,cancelled,false){}
+    internal Renderer(IP hwnd,int w,int h,bool hardwareOnly,Func<bool> cancelled,bool preferTiles) {
         try {
             Swap desc=new Swap{w=w,h=h,den=1,fmt=87,samples=1,usage=32,buffers=2,window=hwnd,windowed=1,effect=0};
             IP d=Nil,c=Nil,s=Nil;
@@ -161,26 +163,29 @@ public sealed unsafe partial class Renderer : IDisposable {
             Check(Method<State>(d,20)(d,bd,out blend),"Premultiplied alpha");
             int* rd=stackalloc int[10];for(int i=0;i<10;i++)rd[i]=0;rd[0]=3;rd[1]=1;rd[6]=1;
             Check(Method<State>(d,22)(d,rd,out raster),"Rasterizer");
-            LoadTextures(cancelled);
+            LoadTextures(cancelled,preferTiles);
             Method<BindProgram>(c,11)(c,vs,Nil,0);
             SelectPixel(ps);
             IP p=constant;
             Method<Bind>(c,7)(c,0,1,&p);Method<Bind>(c,16)(c,0,1,&p);
             p=sampler;Method<Bind>(c,10)(c,0,1,&p);
             p=cloudWrap;Method<Bind>(c,10)(c,1,1,&p);
-            p=textures["matte"];bind(c,1,1,&p);
-            p=textures["skyline"];bind(c,2,1,&p);
-            p=textures["fuji"];bind(c,3,1,&p);
-            p=textures["atmos"];bind(c,4,1,&p);
-            p=textures["horizon"];bind(c,5,1,&p);
-            p=textures["banks"];bind(c,6,1,&p);
-            p=textures["scuds"];bind(c,7,1,&p);
+            BindScene();
             setBlend=Method<SetBlend>(c,35);
             setBlend(c,blend,null,0xffffffffu);
             Method<Use>(c,43)(c,raster);
             Method<Topology>(c,24)(c,5);
             Resize(w,h);
         } catch { Dispose();throw; }
+    }
+    void BindScene(){
+        IP p=textures["matte"];bind(context,1,1,&p);
+        p=textures["skyline"];bind(context,2,1,&p);
+        p=textures["fuji"];bind(context,3,1,&p);
+        p=textures["atmos"];bind(context,4,1,&p);
+        p=textures["horizon"];bind(context,5,1,&p);
+        p=textures["banks"];bind(context,6,1,&p);
+        p=textures["scuds"];bind(context,7,1,&p);
     }
     public void Resize(int w,int h) {
         if(w<=0||h<=0||(w==width && h==height))return;
@@ -217,11 +222,16 @@ public sealed unsafe partial class Renderer : IDisposable {
     }
     // Keep the HWND and blit swap chain alive so DWM can keep showing the
     // last present. No readback, redraw or screenshot of the user's desktop.
-    // This renderer is presentation-only until replaced, never rehydrated.
+    // Only a fully refilled tile pool can resume on this same device.
     internal bool Parked {get;private set;}
     internal void Park(){
         if(Parked || context==Nil)return;
         Parked=true;
+        if(tiles!=null){
+            Drop(ref readback);
+            DropPool();
+            return;
+        }
         ReleaseScene();
         Method<Reset>(context,111)(context); // Flush deferred D3D releases
     }
@@ -230,6 +240,7 @@ public sealed unsafe partial class Renderer : IDisposable {
         ReleaseOutput();
         ReleasePasses();
         foreach(var pair in textures)Marshal.Release(pair.Value);textures.Clear();
+        if(tiles!=null){tiles.Dispose();tiles=null;}
         Drop(ref readback);
         Drop(ref constant);Drop(ref blend);Drop(ref raster);Drop(ref cloudWrap);Drop(ref sampler);Drop(ref ps);Drop(ref vs);
     }
