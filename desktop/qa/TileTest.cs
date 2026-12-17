@@ -8,6 +8,8 @@ using System.Threading;
 class TileTest {
     const BindingFlags F=BindingFlags.NonPublic|BindingFlags.Instance|BindingFlags.Public;
     static object Get(object o,string n){return o.GetType().GetField(n,F).GetValue(o);}
+    static void Set(object o,string n,object v){o.GetType().GetField(n,F).SetValue(o,v);}
+    static void Invoke(object o,string n,double time){o.GetType().GetMethod(n,F).Invoke(o,new object[]{time});}
     static bool Flag(object o,string n){return (bool)o.GetType().GetProperty(n,F).GetValue(o,null);}
     static object Call(object o,string n){return o.GetType().GetMethod(n,F).Invoke(o,null);}
     static void Require(bool ok,string s){if(!ok)throw new Exception(s);Console.WriteLine("PASS "+s);}
@@ -51,9 +53,39 @@ class TileTest {
     static unsafe int FailMap(IntPtr c,IntPtr t,int n,IntPtr a,IntPtr b,IntPtr p,int k,int* flags,int* offsets,int* counts,int o){
         return unchecked((int)0x80004005);
     }
+    static void ValidateRanges(object image,int skip,int offset,int count,int duplicate){
+        var cells=(string)Get(image,"cells");
+        if(cells==null){
+            if(duplicate!=0)throw new Exception("Unexpected alias");
+            return;
+        }
+        int[] flags=(int[])Get(image,"flags"),starts=(int[])Get(image,"starts"),lengths=(int[])Get(image,"lengths");
+        var owners=new System.Collections.Generic.Dictionary<char,int>();
+        int pos=0,next=offset,aliases=0;
+        for(int i=0;i<flags.Length;i++){
+            if(lengths[i]<=0)throw new Exception("Bad range");
+            for(int j=0;j<lengths[i];j++,pos++){
+                int page=starts[i]+(flags[i]==0?j:0);
+                if(pos<skip){
+                    if(flags[i]!=4 || page!=offset)throw new Exception("Bad padding");
+                    if(pos==0)next++;
+                    continue;
+                }
+                char c=pos<cells.Length?cells[pos]:'.';
+                if(Char.IsLower(c)){
+                    if(flags[i]!=4 || owners[c]!=page)throw new Exception("Invalid alias");
+                    aliases++;
+                }else{
+                    if(flags[i]!=0 || page!=next++)throw new Exception("Invalid mip or direct mapping");
+                    if(c!='.')owners[Char.ToLowerInvariant(c)]=page;
+                }
+            }
+        }
+        if(pos!=count || aliases!=duplicate)throw new Exception("Incomplete tile coverage");
+    }
     static void CheckNative(Renderer r){
         var images=(System.Collections.IDictionary)Get(Get(r,"tiles"),"images");
-        int trimmed=0,saved=0,total=0;
+        int trimmed=0,saved=0,total=0,uniform=0;
         var backing=new System.Collections.Generic.HashSet<int>();
         foreach(System.Collections.DictionaryEntry p in images){
             int want=0;
@@ -75,15 +107,18 @@ class TileTest {
                 throw new Exception("Unexpected first-row skip on "+p.Key);
             total+=count;
             if(skip!=0)saved+=skip-1;
-            for(int j=0;j<count-skip+(skip==0?0:1);j++)
+            int duplicate=(int)Get(p.Value,"saved");
+            ValidateRanges(p.Value,skip,offset,count,duplicate);
+            uniform+=duplicate;
+            for(int j=0;j<count-skip+(skip==0?0:1)-duplicate;j++)
                 if(!backing.Add(offset+j))throw new Exception("Overlapping physical tiles");
             if(want>0)trimmed++;
         }
         int tiles=(int)Get(Get(r,"tiles"),"tiles");
-        Require(tiles==total-saved && backing.Count==tiles && backing.Contains(0) && backing.Contains(tiles-1),
-            "non-overlapping backing, saved "+saved+" tiles");
+        Require(tiles==total-saved-uniform && backing.Count==tiles && backing.Contains(0) && backing.Contains(tiles-1),
+            "non-overlapping backing, padding saves "+saved+", uniform colors save "+uniform+", pool "+tiles);
         if(Array.IndexOf(Environment.GetCommandLineArgs(),"--require-trim")>=0)
-            Require(saved==478,"both native top bands share padding tiles");
+            Require(saved==478 && uniform>=1300,"native top bands and uniform tiles");
         Require(trimmed==32 && images.Count==60 && !images.Contains("gsky"),"32 bounded sheets, all other chains intact");
     }
     static void CheckResize(string[] reference){
@@ -107,7 +142,7 @@ class TileTest {
             var full=Get(r,"tiles");
             int after=(int)Get(full,"tiles");
             foreach(object image in ((System.Collections.IDictionary)Get(full,"images")).Values)
-                if((int)Get(image,"skip")!=0)throw new Exception("Skipped rows after resize");
+                if((int)Get(image,"skip")!=0 || Get(image,"cells")!=null)throw new Exception("Sparse layout after resize");
             Require(!(bool)Get(r,"nativeTiles") && after>before,
                 "full mip storage restored, 64KiB tiles "+before+" -> "+after);
             Match(r,small,"1920x540 after shrink");
@@ -127,6 +162,33 @@ class TileTest {
             Thread.Sleep(2);
         }
         if(!Flag(r,"PoolLoading") || !Flag(r,"Parked"))throw new Exception("wrong pending state");
+    }
+    static void CheckInterrupt(Renderer r,string[] reference){
+        var type=typeof(Renderer).Assembly.GetType("Host").GetNestedType("Runner",F);
+        var host=Activator.CreateInstance(type,F,null,new object[]{false,null,null},null);
+        Set(host,"renderer",r);Set(host,"suspended",true);Set(host,"windowPaused",true);
+        var bank=Get(r,"tiles");
+        try{
+            for(int pass=0;pass<2;pass++){
+                Call(r,"Park");AwaitBoundary(r);
+                if((bool)Call(r,"Refill"))throw new Exception("Expected partial upload");
+                var pool=(IntPtr)Get(bank,"storage");
+                Set(host,"waking",true);
+                Invoke(host,"InterruptForWindow",10);Invoke(host,"InterruptForWindow",10.75);
+                Invoke(host,"ExpireInterrupted",10.99);
+                Require(pool!=IntPtr.Zero && Get(bank,"storage").Equals(pool) && Flag(r,"Parked") &&
+                    !(bool)Get(host,"waking") && (long)Get(bank,"reserved")==0 &&
+                    (int)Get(bank,"loaded")+((System.Collections.IList)Get(bank,"pending")).Count==60,
+                    "interrupted pool hidden, unfinished work requeued");
+                if(pass==0){
+                    Invoke(host,"ExpireInterrupted",11);
+                    Require(!Flag(r,"PoolLoading") && Flag(r,"Parked"),"bounded window grace expires");
+                }
+                Restore(r);
+                if(pass==1)Require(Get(bank,"storage").Equals(pool),"reuse after short window interruption");
+                Match(r,reference,"window interruption "+pass);
+            }
+        }finally{Set(host,"renderer",null);((IDisposable)host).Dispose();}
     }
     static void Run(bool required){
         string[] reference;
@@ -169,6 +231,7 @@ class TileTest {
             Restore(r);
             Require(device.Equals(Get(r,"device")),"same D3D device");
             Match(r,reference,"after interruptions");
+            CheckInterrupt(r,reference);
             Call(r,"Park");
             var queue=(System.Collections.IList)Get(Get(r,"tiles"),"order");
             var fault=queue[4];
@@ -192,6 +255,29 @@ class TileTest {
                 Flag(r,"DeviceHealthy"),"map failure keeps a valid parked presentation target");
         }
         using(var r=Create())Require(!Flag(r,"Pooled"),"map failure falls back on following load");
+        typeof(Renderer).GetField("disableTiles",BindingFlags.NonPublic|BindingFlags.Static).SetValue(null,false);
+        using(var r=Create()){
+            var images=(System.Collections.IDictionary)Get(Get(r,"tiles"),"images");
+            var sheet=images["matte"];
+            string cells=(string)Get(sheet,"cells");
+            if(cells!=null){
+                int index=cells.IndexOf('K');
+                if(index<0)throw new Exception("Expected a black tile");
+                Call(r,"Park");
+                Set(sheet,"cells",cells.Substring(0,index)+"R"+cells.Substring(index+1));
+                var timeout=Stopwatch.StartNew();
+                while(Flag(r,"Pooled")){
+                    if((bool)Call(r,"Refill") || timeout.Elapsed.TotalSeconds>30)
+                        throw new Exception("Wrong uniform tile accepted");
+                    Thread.Sleep(2);
+                }
+                Require(Flag(r,"Parked") && Flag(r,"DeviceHealthy"),"color mismatch never bound");
+                using(var fallback=Create()){
+                    Require(!Flag(fallback,"Pooled"),"color mismatch chooses ordinary textures");
+                    Match(fallback,reference,"color mismatch fallback");
+                }
+            }
+        }
     }
     [STAThread] static int Main(string[] args){
         try{Run(Array.IndexOf(args,"--required")>=0);return 0;}

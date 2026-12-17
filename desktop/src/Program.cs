@@ -7,7 +7,7 @@ using System.Runtime.InteropServices;
 [assembly: AssemblyProduct("Mizube Desktop")]
 [assembly: AssemblyDescription("Summer pond | Animated desktop for Windows")]
 [assembly: AssemblyVersion("3.1.0.0")]
-[assembly: AssemblyInformationalVersion("3.1.0-rc.17")]
+[assembly: AssemblyInformationalVersion("3.1.0-rc.18")]
 static class Program {
     [STAThread] public static int Main(string[] args) {
         try {

@@ -1,4 +1,4 @@
-# 水边的电车 · Mizube Desktop 3.1 RC17
+# 水边的电车 · Mizube Desktop 3.1 RC18
 
 ![水边的电车，富士山下的水塘和列车](https://raw.githubusercontent.com/nisen0808-web/mizube-pond-desktop/v3.0.0/releases/v3.0.0/pond.png)
 
@@ -16,9 +16,32 @@ Windows 10 / 11 x64 动态桌面，原画为 7680 × 2160。程序离线运行�
 
 下载或预览新版本不会切换启动项。将 Windows x64 ZIP 完整解压到固定目录，双击 `CheckStartup.cmd` 可以查看本程序版本、登录快捷方式上记录的版本和目标路径。检查只读取这条快捷方式，不会启动目标程序或退出当前桌面。记录的版本来自快捷方式说明。如果手动替换过文件，请同时查看目标文件的版本。
 
-需要在下次登录运行 RC17 时，在新目录双击 `EnableStartup.cmd`，确认提示中的目标路径指向新目录。如果此前在 Windows 的「启动应用」中禁用了它，还需在系统设置中启用。屏保单独设置，原有选择和等待时间不会因这个操作改变。
+需要在下次登录运行 RC18 时，在新目录双击 `EnableStartup.cmd`，确认提示中的目标路径指向新目录。如果此前在 Windows 的「启动应用」中禁用了它，还需在系统设置中启用。屏保单独设置，原有选择和等待时间不会因这个操作改变。
 
-切回 [RC16](https://github.com/nisen0808-web/mizube-pond-desktop/releases/tag/v3.1.0-rc.16) 或更早版本前，先在 RC17 关闭登录自启，再退出 RC17 并在目标目录启用旧版。移除 RC17 文件夹前请先在 Windows 更换屏保。
+切回 [RC17](https://github.com/nisen0808-web/mizube-pond-desktop/releases/tag/v3.1.0-rc.17) 或更早版本前，先在 RC18 关闭登录自启，再退出 RC18 并在目标目录启用旧版。移除 RC18 文件夹前请先在 Windows 更换屏保。
+
+## RC18 降低播放显存，减少恢复中途的重复分配
+
+在兼容显卡的 7680 × 2160 原画桌面上，同一张纹理中完全透明或特定纯色的区域可以共享显存。程序会检查解码后的每个相关像素，颜色不符就放弃这条优化路径。生成的缩小层级仍使用独立存储。原生分块上传按最多 64 KiB 分段，累计至少 256 KiB 后提交，降低驱动暂存开销。
+
+恢复画面时，普通应用窗口可能再次挡住桌面。若已开始上传，桌面暂停，保留已上传的部分。约 1 秒内切回来可以继续加载。若持续遮挡，到期后下一次检查就释放，原有句柄保护仍然优先。尚未开始上传的恢复仍可直接取消。
+
+| 本机 7680 × 2160 原画模式 | RC17 | RC18 |
+| --- | ---: | ---: |
+| 场景显存池 | 809.125 MiB | 722.3125 MiB |
+| 初次播放时进程专用显存 | 884 MiB | 797 MiB |
+| 初次播放时共享 GPU 内存 | 56–58 MiB | 32–38 MiB |
+| 初次播放时进程工作集 | 237–239 MiB | 214–219 MiB |
+| 持续暂停后进程专用显存 | 约 75 MiB | 约 75 MiB |
+| 完整恢复耗时中位数 | 378 毫秒 | 453 毫秒 |
+| 16 组中断恢复中的场景池分配 | 80 次 | 16 次 |
+| 同一轮进程句柄净增长 | 320 | 78 |
+
+测试用本机 Direct3D 11 硬件和隔离的隐藏窗口，按 RC18、RC17、RC17、RC18 的顺序测量初次播放和正常等待后的暂停。实际桌面还会占用显示缓冲，结果随驱动和窗口状态变化。共享内存会波动，恢复后的采样范围有重叠。另按 RC17、RC18、RC18、RC17 的顺序强制进入长暂停后的释放状态，每版共测 8 次恢复到首次提交的耗时。两版中位数相差约 0.07 秒。
+
+中断测试预热一组后，各运行 16 组。每组在已分配显存池后模拟 4 次短暂的应用窗口遮挡，再完成一次恢复。两版都没有提交未完成的画面，动画时钟保持冻结。短时复用减少了重复分配，反复完整释放再恢复仍会增加句柄。另用独立离屏程序连续完成 32 次全量重载，两个版本的进程句柄都净增 152，保护阈值仍保留。
+
+逐层读回原画模式 60 张纹理的 308 个图像层级，RC17 与 RC18 的 SHA-256 全部一致。另对比了 40 帧原画、40 帧高效模式和 43 帧场景边界图像，帧哈希全部一致。测试还覆盖了中断到期、画面恢复、分辨率切换、索引颜色异常和分块映射失败后的回退。测试说明见 [开发文档](desktop/README.txt)。
 
 ## RC17 降低播放显存，减少切换窗口时的重复分配
 
@@ -172,7 +195,7 @@ qa\CheckGpu.cmd
 [Windows 构建工作流](.github/workflows/publish-v31.yml) 从同次提交的干净源码包编译，运行 CPU 检查，核对 ZIP、生成构建来源证明并在发布前验证。显卡检查在本机单独运行。EXE 未做 Windows 代码签名。安装 GitHub CLI 后可以验证下载的 Windows 包。
 
 ```sh
-gh attestation verify Mizube_Desktop_3.1_RC17_Windows_x64.zip --repo nisen0808-web/mizube-pond-desktop --signer-workflow nisen0808-web/mizube-pond-desktop/.github/workflows/publish-v31.yml
+gh attestation verify Mizube_Desktop_3.1_RC18_Windows_x64.zip --repo nisen0808-web/mizube-pond-desktop --signer-workflow nisen0808-web/mizube-pond-desktop/.github/workflows/publish-v31.yml
 ```
 
 ## RC6 的改动

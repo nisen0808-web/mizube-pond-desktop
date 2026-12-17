@@ -10,7 +10,11 @@ if not exist obj mkdir obj
 if errorlevel 1 exit /b 1
 obj\ShaderBuild.exe
 if errorlevel 1 exit /b 1
-"%csc%" @Build.rsp %target% src\*.cs
+"%csc%" /nologo /unsafe /optimize+ /platform:x64 /r:System.Drawing.dll /out:obj\TileIndex.exe tools\TileIndex.cs
+if errorlevel 1 exit /b 1
+obj\TileIndex.exe
+if errorlevel 1 exit /b 1
+"%csc%" @Build.rsp %target% src\*.cs obj\UniformTiles.cs
 if errorlevel 1 exit /b 1
 if /i not "%~1"=="test" copy /y /b Mizube.exe Mizube.scr >nul
 exit /b %errorlevel%

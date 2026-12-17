@@ -226,7 +226,7 @@ jobs:
           jq -e --arg tag "refs/tags/$tag" 'all(.[]; .ref != $tag)' <<<"$refs"
           gh release create "$tag" --target "$GITHUB_SHA" --prerelease --draft \
             --title "水边的电车 · $RC_TITLE" \
-            --notes 'Windows 10 / 11 x64 候选版。RC17 在兼容的 7680 × 2160 原画桌面上减少约 30 MiB 场景显存。恢复播放时先解码，再确认窗口状态，避免提前取消时分配整池显存。完整恢复仍保留句柄保护。解压到固定目录，CheckStartup.cmd 可查看登录快捷方式记录的版本和目标路径。用 EnableStartup.cmd 指定下次登录运行当前目录中的程序，屏保设置不变。本屏有普通窗口时默认暂停。支持分块纹理的原画桌面约 12 秒后释放场景显存，刚恢复后的两分钟内再次暂停则等待约 30 秒。若检测到系统句柄明显累积，后续暂停保留纹理。全屏屏保仍独立接管，默认画质和帧率不变。解压至新目录后先运行 Preview.cmd。屏保请单独右键安装并选择等待时间，建议 10 分钟。首次应用到桌面默认开启登录自启，回退前在新版关闭。EXE 和 SCR 未做 Windows 代码签名，两个 ZIP 和 SHA256SUMS 带 GitHub 构建来源证明。'
+            --notes 'Windows 10 / 11 x64 候选版。RC18 的 7680 × 2160 原画模式在兼容显卡上比 RC17 节省约 87 MiB 场景显存。上传中途被窗口打断后，约 1 秒内切回可以继续加载。完整恢复可能稍慢，仍保留句柄保护。解压到固定目录，CheckStartup.cmd 可查看登录快捷方式记录的版本和目标路径。用 EnableStartup.cmd 指定下次登录运行当前目录中的程序，屏保设置不变。本屏有普通窗口时默认暂停。支持分块纹理的原画桌面约 12 秒后释放场景显存，刚恢复后的两分钟内再次暂停则等待约 30 秒。若检测到系统句柄明显累积，后续暂停保留纹理。全屏屏保仍独立接管，默认画质和帧率不变。解压至新目录后先运行 Preview.cmd。屏保请单独右键安装并选择等待时间，建议 10 分钟。首次应用到桌面默认开启登录自启，回退前在新版关闭。EXE 和 SCR 未做 Windows 代码签名，两个 ZIP 和 SHA256SUMS 带 GitHub 构建来源证明。'
           gh release upload "$tag" "${files[@]}"
           draft=$(gh api "repos/$GH_REPO/releases" | jq -e --arg tag "$tag" '.[] | select(.tag_name == $tag and .draft and .prerelease)')
           test "$(jq '.assets | length' <<<"$draft")" = 3

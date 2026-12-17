@@ -10,7 +10,7 @@ using Marshal=System.Runtime.InteropServices.Marshal;
 // and retire one backing pool per long pause. This is never needed by the
 // preview, the saver, WARP or the two optional image processing modes.
 public sealed unsafe partial class Renderer {
-    sealed class TileScene : IDisposable {
+    sealed partial class TileScene : IDisposable {
         const int TileBytes=65536, PoolFlag=0x20000, TiledFlag=0x40000, ReuseOne=4;
         const int HiddenRows=512, HiddenTiles=(HiddenRows/128)*60;
         delegate int Feature(IP device,int feature,int* data,int size);
@@ -21,6 +21,9 @@ public sealed unsafe partial class Renderer {
         sealed class Image {
             public IP texture;
             public int count,offset,w,h,levels,skip;
+            public string cells;
+            public int saved;
+            public int[] flags,starts,lengths;
         }
         readonly Dictionary<string,Image> images=new Dictionary<string,Image>();
         readonly Renderer owner;
@@ -88,17 +91,21 @@ public sealed unsafe partial class Renderer {
         // filtering. Water, shore and the glint mips read further down.
         // Reject packed or unexpected D3D11_SUBRESOURCE_TILING layouts.
         struct Grid {public uint width;public ushort height,depth;public uint start;}
-        int UnusedTop(Layout layout,Image item,string file){
-            if(!owner.nativeTiles || owner.Software || item.w!=7680 || item.h!=2160 ||
-               (file!="matte.png" && file!="plate.png"))return 0;
+        void PlanTiles(Layout layout,Image item,string file){
+            if(!owner.nativeTiles || owner.Software)return;
+            bool trim=item.w==7680 && item.h==2160 && (file=="matte.png" || file=="plate.png");
+            string cells=UniformTiles.Lookup(file,item.w,item.h);
+            if(!trim && cells==null)return;
             int* shape=stackalloc int[3];shape[0]=shape[1]=shape[2]=0;
             Grid grid=new Grid();
             int n=1,count;
             layout(d2,item.texture,out count,Nil,(IP)shape,(IP)(&n),0,(IP)(&grid));
-            return n==1 && count==item.count && count>=60*17 &&
-                shape[0]==128 && shape[1]==128 && shape[2]==1 &&
-                grid.start==0 && grid.width==60 && grid.height==17 && grid.depth==1
-                ? HiddenTiles:0;
+            int cols=(item.w+127)/128,rows=(item.h+127)/128;
+            if(n!=1 || count!=item.count || count<cols*rows ||
+               shape[0]!=128 || shape[1]!=128 || shape[2]!=1 ||
+               grid.start!=0 || grid.width!=cols || grid.height!=rows || grid.depth!=1)return;
+            if(trim)item.skip=HiddenTiles;
+            if(cells!=null && cells.Length==cols*rows)PlanUniform(item,cells);
         }
         internal bool Initialize(Func<bool> cancelled){
             int* options=stackalloc int[4];
@@ -121,10 +128,10 @@ public sealed unsafe partial class Renderer {
                 Check(Method<Create>(owner.device,5)(owner.device,&desc,null,out item.texture),"Create tiled texture");
                 layout(d2,item.texture,out item.count,Nil,Nil,Nil,0,Nil);
                 if(item.count<1 || item.count>32767-tiles)return false;
-                item.skip=UnusedTop(layout,item,file);
+                PlanTiles(layout,item,file);
                 // Tier 1 must have valid mappings even for unread texels.
                 // Give each trimmed texture its own single padding tile.
-                tiles+=item.count-item.skip+(item.skip==0?0:1);
+                tiles+=item.count-item.skip+(item.skip==0?0:1)-item.saved;
             }
             Pool(1,out placeholder);
             Allocate();
@@ -134,6 +141,11 @@ public sealed unsafe partial class Renderer {
             barrier(c2,Nil,Nil);
             int* flags=stackalloc int[2];int* offsets=stackalloc int[2];int* counts=stackalloc int[2];
             foreach(var item in images.Values){
+                if(!empty && item.cells!=null){
+                    fixed(int* f=item.flags,s=item.starts,n=item.lengths)
+                        Check(map(c2,item.texture,1,Nil,Nil,pool,item.flags.Length,f,s,n,0),"Map uniform tiles");
+                    continue;
+                }
                 int skip=empty?0:item.skip;
                 int last=skip==0?0:1;
                 if(skip!=0){flags[0]=ReuseOne;offsets[0]=item.offset;counts[0]=skip;}
@@ -173,7 +185,8 @@ public sealed unsafe partial class Renderer {
                 catch{Drop(ref view);throw;}
             }
             if(item.skip!=0)ClearPadding(item);
-            owner.UploadPixels(item.texture,data.data,item.skip==0?0:HiddenRows);
+            if(item.cells!=null)UploadUniform(item,data.data);
+            else owner.UploadPixels(item.texture,data.data,item.skip==0?0:HiddenRows,owner.nativeTiles);
             if(item.levels!=1)owner.makeMips(owner.context,owner.textures[data.id]);
         }
         // Only PNG decode runs off-thread. Never touch D3D from a worker.
@@ -181,6 +194,15 @@ public sealed unsafe partial class Renderer {
             var d=new Decoded();
             try{d.ReadImage(Assembly.GetExecutingAssembly(),file,false);return d;}
             catch{d.Dispose();throw;}
+        }
+        internal bool InterruptMapped(){
+            if(storage==Nil)return false;
+            // Called between Fill steps on the owner thread. Retain only
+            // completed uploads. Reschedule unfinished slots after the
+            // cancelled decoders have disposed their results.
+            pending.AddRange(active);
+            Cancel();
+            return true;
         }
         void Cancel(){
             ReadyToMap=false;
@@ -357,6 +379,7 @@ public sealed unsafe partial class Renderer {
     static volatile bool disableTiles;
     internal bool Pooled {get{return tiles!=null;}}
     internal bool PoolLoading {get{return tiles!=null && tiles.Restoring && Parked;}}
+    internal bool InterruptMapped(){return Parked && tiles!=null && tiles.InterruptMapped();}
     internal bool CheckBeforeMap {get{return Parked && tiles!=null && tiles.ReadyToMap;}}
     static bool PoolFailure(Exception e){
         // Await each decode directly. Preserve explicit cancellation

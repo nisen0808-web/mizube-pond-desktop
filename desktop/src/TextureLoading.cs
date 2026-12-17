@@ -84,28 +84,36 @@ public sealed unsafe partial class Renderer {
     // size of each copy small, also on wake. Flush issues work asynchronously;
     // it does not impose a limit on driver allocations or wait for completion.
     const int BandBytes=512*1024, BatchBytes=2*1024*1024;
+    // Narrow rectangles otherwise leave a large staging allocation cached
+    // for each distinct upload size on some drivers. Use 64 KiB bands only
+    // for the native tiled scene. Ordinary textures keep the original limits.
+    const int TileBand=64*1024, TileBatch=4*TileBand;
     int queuedBytes;
     Reset flushCopies;
-    void UploadPixels(IP texture,BitmapData data,int firstRow=0){
+    void UploadPixels(IP texture,BitmapData data,int firstRow=0,bool tiled=false){
         if(flushCopies==null)flushCopies=Method<Reset>(context,111);
-        UploadRows(context,texture,data,update,flushCopies,ref queuedBytes,firstRow);
+        UploadRows(context,texture,data,update,flushCopies,ref queuedBytes,firstRow,tiled:tiled);
     }
-    static void UploadRows(IP ctx,IP texture,BitmapData data,Update write,Reset flush,ref int queued,int firstRow=0){
+    static void UploadRows(IP ctx,IP texture,BitmapData data,Update write,Reset flush,ref int queued,int firstRow=0,
+                           int left=0,int right=0,int bottom=0,bool tiled=false){
         int w=data.Width,h=data.Height,stride=data.Stride;
+        if(right==0)right=w;
+        if(bottom==0)bottom=h;
         if(w<1 || h<1 || w>16384 || h>16384 || firstRow<0 || firstRow>=h || data.Scan0==Nil ||
+           left<0 || right<=left || right>w || bottom<=firstRow || bottom>h ||
            stride==int.MinValue || Math.Abs(stride)<w*4)throw new InvalidDataException("Invalid BGRA layout.");
         // D3D takes an unsigned source pitch. Send bottom-up inputs one row
         // at a time in logical order. All shipped PNGs have positive stride.
         int pitch=stride>0?stride:w*4;
-        int rows=stride>0?Math.Max(1,BandBytes/pitch):1;
+        int rows=stride>0?Math.Max(1,(tiled?TileBand:BandBytes)/pitch):1;
         int* box=stackalloc int[6]; // D3D11_BOX, right/bottom/back exclusive
-        box[0]=box[2]=0;box[3]=w;box[5]=1;
-        for(int y=firstRow;y<h;y+=rows){
-            box[1]=y;box[4]=Math.Min(h,y+rows);
-            byte* src=(byte*)data.Scan0+(long)y*stride;
-            write(ctx,texture,0,y==0 && rows>=h?Nil:(IP)box,src,(uint)pitch,0);
-            queued+=(box[4]-y)*w*4;
-            if(queued>=BatchBytes){flush(ctx);queued=0;}
+        box[0]=left;box[2]=0;box[3]=right;box[5]=1;
+        for(int y=firstRow;y<bottom;y+=rows){
+            box[1]=y;box[4]=Math.Min(bottom,y+rows);
+            byte* src=(byte*)data.Scan0+(long)y*stride+4*left;
+            write(ctx,texture,0,y==0 && box[4]==h && left==0 && right==w?Nil:(IP)box,src,(uint)pitch,0);
+            queued+=(box[4]-y)*(right-left)*4;
+            if(queued>=(tiled?TileBatch:BatchBytes)){flush(ctx);queued=0;}
         }
     }
     IP Upload(BitmapData data){

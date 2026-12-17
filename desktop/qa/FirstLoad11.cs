@@ -78,8 +78,14 @@ public sealed unsafe partial class Renderer {
         int queued=0,expected=0,copies=0,flushes=0;
         foreach(var test in new[]{new[]{7680,2160,30720},new[]{17,1,72},new[]{201,3,-812},
                                  new[]{512,256,2048},new[]{513,256,2064},new[]{1,1,4},
-                                 new[]{7680,2160,30720,512},new[]{17,3,72,1},new[]{17,3,-72,1}}){
-            int w=test[0],h=test[1],stride=test[2],start=test.Length==4?test[3]:0,next=start;
+                                 new[]{7680,2160,30720,512},new[]{17,3,72,1},new[]{17,3,-72,1},
+                                 new[]{7680,2160,30720,512,256,7552,640},
+                                 new[]{513,257,2064,128,128,513,257},new[]{513,257,-2064,128,128,513,257}}){
+            int w=test[0],h=test[1],stride=test[2],start=test.Length>=4?test[3]:0,next=start;
+            bool tile=test.Length==7;
+            int left=tile?test[4]:0,right=tile?test[5]:w,end=tile?test[6]:h;
+            int band=tile?TileBand:BandBytes,batch=tile?TileBatch:BatchBytes;
+            queued=expected=0;
             IP first=Marshal.AllocHGlobal(Math.Abs(stride)*h);
             try{
                 var image=new System.Drawing.Imaging.BitmapData{Width=w,Height=h,Stride=stride,
@@ -88,25 +94,25 @@ public sealed unsafe partial class Renderer {
                     int* b=(int*)bounds;
                     int bottom=b==null?h:b[4];
                     Require11(ctx==(IP)1 && dst==(IP)2 && level==0 && depth==0,"copy target");
-                    Require11(b==null?next==0:b[0]==0 && b[1]==next && b[2]==0 &&
-                        b[3]==w && b[5]==1,"destination offset");
-                    Require11((IP)src==IP.Add(image.Scan0,next*stride) &&
+                    Require11(b==null?next==0 && !tile:b[0]==left && b[1]==next && b[2]==0 &&
+                        b[3]==right && b[5]==1,"destination offset");
+                    Require11((IP)src==IP.Add(image.Scan0,next*stride+left*4) &&
                         pitch==(stride<0?w*4:stride),"source offset or pitch");
-                    Require11(bottom>next && bottom<=h && (bottom-next)*pitch<=BandBytes &&
+                    Require11(bottom>next && bottom<=end && (bottom-next)*pitch<=band &&
                         (stride>0 || bottom-next==1),"band overrun");
-                    expected+=(bottom-next)*w*4;
-                    Require11(expected<BatchBytes+BandBytes,"missing flush");
+                    expected+=(bottom-next)*(right-left)*4;
+                    Require11(expected<batch+band,"missing flush");
                     next=bottom;copies++;
                 };
                 UploadRows((IP)1,(IP)2,image,copy,ctx=>{
-                    Require11(ctx==(IP)1 && expected>=BatchBytes,"wrong flush");
+                    Require11(ctx==(IP)1 && expected>=batch,"wrong flush");
                     expected=0;flushes++;
-                },ref queued,start);
-                Require11(next==h && expected==queued && queued<BatchBytes,"incomplete texture");
+                },ref queued,start,left,right,end,tile);
+                Require11(next==end && expected==queued && queued<batch,"incomplete texture");
             }finally{Marshal.FreeHGlobal(first);}
         }
         Require11(flushes!=0,"missing batches");
-        Console.WriteLine("PASS 9 upload layouts including skipped rows, {0} copies, {1} batch flushes",copies,flushes);
+        Console.WriteLine("PASS 12 upload layouts including skipped rows, sparse boxes and negative stride, {0} copies, {1} batch flushes",copies,flushes);
     }
     // Same batch size and decode method as RC10 original-mode startup.
     static long Batches(bool hash,out long peak,Action<Decoded,bool> upload=null){

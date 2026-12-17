@@ -476,7 +476,7 @@ public static partial class Host
             string state=yielding?"saver":power!=null && power.Hidden?"sleep":waking?"loading":paused?"paused":
                          renderer==null || layer==null?"loading":covered?"covered":windowPaused?"window":
                          renderer.Occluded?"occluded":mostlyCovered?"sliver":guard.Limit(now)>0?"throttled":"visible";
-            string mode=renderer==null?"none":renderer.Parked?(RetainingWake?"retained":"parked"):renderer.Software?"warp":
+            string mode=renderer==null?"none":renderer.Parked?(RetainingWake?"retained":releaseAt>0?"interrupted":"parked"):renderer.Software?"warp":
                         renderer.BackgroundGpu?"hardware-low":"hardware";
             if(renderer!=null && !renderer.Parked){
                 if(renderer.UsesEfficientGraphics)mode+="-efficient";
@@ -523,7 +523,24 @@ public static partial class Host
             get{return keepWarm && !waking && renderer!=null && renderer.Parked &&
                 (replacement.Pending || renderer.PoolLoading);}
         }
+        // A returning app can interrupt uploads after the pool has already
+        // been allocated. Keep that partial scene hidden for one second.
+        // Repeated polls while covered never extend the deadline.
+        double releaseAt;
+        void InterruptForWindow(double now){
+            if(!waking || !suspended || !windowPaused || preview || paused || needsStill ||
+               renderer==null || !renderer.Parked || !renderer.PoolLoading ||
+               !renderer.MatchesSettings || keepWarm || !CanPark())return;
+            if(!renderer.InterruptMapped())return;
+            waking=false;
+            releaseAt=now+1;
+            replacement.CancelForPause();
+        }
+        void ExpireInterrupted(double now){
+            if(releaseAt>0 && now>=releaseAt)PauseReload();
+        }
         void PauseReload(){
+            releaseAt=0;
             bool parked=renderer!=null && renderer.Parked;
             if(waking && parked && !keepWarm)CanPark();
             waking=false;
@@ -696,6 +713,7 @@ public static partial class Host
                         guard.Limit(clock.Now)>0?"暂时降负载，最高 {0:0.##} 帧/秒":"当前目标 {0:0.##} 帧/秒",planned);
                 frameRate.Text=renderer!=null&&renderer.Software?"帧率上限（软件渲染，最高 30 帧）":"帧率上限（当前屏幕 "+hz+" Hz）";
                 if(RetainingWake)targetRate.Text+="（句柄保护，保留恢复资源）";
+                else if(releaseAt>0)targetRate.Text+="（短暂保留已加载的画面）";
                 else if(!waking && renderer!=null && renderer.Parked)targetRate.Text+="（已释放场景纹理）";
                 else if(keepWarm)targetRate.Text+="（句柄保护，保留纹理）";
                 if(power!=null && power.Limit!=0 && renderer!=null && !renderer.Software)
@@ -728,10 +746,12 @@ public static partial class Host
         }
         void ShowMenu(){if(menu!=null&&!menu.Visible)menu.Show(Cursor.Position);}
         void RefreshGraphics(){
+            releaseAt=0;
             replacement.Invalidate(clock.Now,false);
             if(renderer!=null && renderer.PoolLoading)renderer.DropPool();
         }
         void Release() {
+            releaseAt=0;
             waking=false;parkAt=0;
             replacement.Invalidate(clock.Now,true);
             if(renderer!=null) {
@@ -816,6 +836,7 @@ public static partial class Host
             clock.Rest(wait);
         }
         void Wake(){
+            releaseAt=0;
             if(!waking)Suspend(true);
             waking=true;
             var size=layer.bounds.Size;
@@ -944,12 +965,16 @@ public static partial class Host
                 if(activate.WaitOne(0) && !yielding)ShowMenu();
             }
             if(YieldToSaver(now)){clock.Rest(.25);return;}
+            ExpireInterrupted(now);
             if(power!=null) {
                 if(power.Changed || now>=powerPoll){
                     if(power.Changed)poll=0;
                     power.Survey();powerPoll=now+.8;
                 }
-                if(power.Hidden){Suspend(true);Hold(now,.25);return;}
+                if(power.Hidden){
+                    if(releaseAt>0)PauseReload();
+                    Suspend(true);Hold(now,.25);return;
+                }
             }
             if(!preview && layer==null) {
                 // No animation deadline while waiting for the first uncovered
@@ -974,6 +999,7 @@ public static partial class Host
             // window once more before allocating the full scene pool.
             SurveyWindows(now,surveyed || (power!=null && waking && renderer.CheckBeforeMap));
             if(covered || (windowPaused && !needsStill)){
+                InterruptForWindow(now);
                 Suspend(true);Hold(now,.25);return;
             }
             // Hidden QA surfaces call Step without Start. Real windows get the
@@ -1076,7 +1102,7 @@ public static partial class Host
             yielding=!desktopLease.TryDrawing();
             if(yielding)Suspend(true);
             power=new DesktopPower();
-            power.OnSuspend=delegate { Suspend(true); };
+            power.OnSuspend=delegate { if(releaseAt>0)PauseReload();Suspend(true); };
             if(preview) {
                 win=new Player(this); win.Show(); win.PerformLayout();
                 if(!yielding)Load(win.surface.Handle,Math.Max(1,win.surface.Width),Math.Max(1,win.surface.Height));
