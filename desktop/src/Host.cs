@@ -252,6 +252,12 @@ public static partial class Host
             bool set=timer!=Z && SetWaitableTimer(timer,ref due,0,Z,Z,false);
             MsgWaitForMultipleObjectsEx(set?1u:0u,handles,(uint)Math.Ceiling(seconds*1000+1),0x04FF,4);
         }
+        // A paused scene has no frame deadline. Wait on the message queue
+        // without arming a high-resolution timer for each idle interval.
+        public void Rest(double seconds){
+            if(seconds<=0)return;
+            MsgWaitForMultipleObjectsEx(0,null,(uint)Math.Ceiling(seconds*1000),0x04FF,4);
+        }
         public void Dispose(){if(timer!=Z)CloseHandle(timer);}
     }
 
@@ -552,7 +558,9 @@ public static partial class Host
         }
         public void Seek(double t) {
             FreezeAt(clock.Now);position=Math.Floor(position/300)*300+(t%300+300)%300;dirty=true;
-            if(!preview)needsStill=true;
+            // A partial scan may have stopped before a fully covering window.
+            // Check the entire stack before deciding to render the requested still.
+            if(!preview){needsStill=true;windowPoll=0;}
         }
         public void SeekScene(double t,bool relative=false) {
             FreezeAt(clock.Now);
@@ -585,7 +593,7 @@ public static partial class Host
         }
         void BuildTray() {
             menu=new ContextMenuStrip{ShowImageMargin=false,ShowCheckMargin=true};
-            var logo=new ToolStripMenuItem(Title+"   ·   兔兔"){Enabled=false};
+            var logo=new ToolStripMenuItem(Title+"   ·   "+AutoLaunch.Release){Enabled=false};
             menu.Items.Add(logo);menu.Items.Add(new ToolStripSeparator());
             pause=new ToolStripMenuItem("暂停",null,delegate{Toggle();});
             menu.Items.Add(pause);
@@ -648,6 +656,7 @@ public static partial class Host
                 }
             };
             menu.Items.Add(login);
+            menu.Items.Add("查看登录启动项",null,delegate{ShowStartupReport();});
 #endif
             var log=new ToolStripMenuItem("记录性能（本次运行，仅本机）");
             log.Click+=delegate{
@@ -753,7 +762,7 @@ public static partial class Host
                Covered(desk.iconRoot,s.WorkingArea,out mostlyCovered)){
                 covered=true;Suspend(true);retry=clock.Now+.25;return;
             }
-            target=s.DeviceName;secondary=!s.Primary;refresh=RefreshRate(s);hz=(int)Math.Round(refresh);
+            target=s.DeviceName;secondary=!s.Primary;pendingTiming=s;
             layer=new Surface(desk,s.Bounds);
             Load(layer.Handle,s.Bounds.Width,s.Bounds.Height);
             layer.Place(s.Bounds,true);
@@ -787,7 +796,7 @@ public static partial class Host
                     }
                 }
             }
-            clock.Wait(wait);
+            clock.Rest(wait);
         }
         void Wake(){
             if(!waking)Suspend(true);
@@ -848,7 +857,7 @@ public static partial class Host
                 Screen s=Display(preferred);
                 if(s==null || layer==null || !layer.desk.Contains(layer.Handle) || FindWindow("Progman",null)!=layer.desk.prog)
                     throw new InvalidOperationException("资源管理器正在重建桌面图层。");
-                secondary=!s.Primary;refresh=RefreshRate(s);hz=(int)Math.Round(refresh);
+                secondary=!s.Primary;pendingTiming=s;
                 if(target!=s.DeviceName || !layer.Aligned(s.Bounds)) {
                     target=s.DeviceName;
                     layer.Place(s.Bounds,true);
@@ -873,10 +882,23 @@ public static partial class Host
             if(preview || (!surveyed && now<windowPoll))return;
             windowPoll=now+(pauseOnWindow?.25:.8);
             bool any;
-            covered=InspectWindows(layer.desk.iconRoot,workArea,pauseOnWindow,out mostlyCovered,out any);
-            windowPaused=HoldForWindows(now,any,menu!=null && menu.Visible);
+            bool menuOpen=menu!=null && menu.Visible;
+            bool shortScan=CanStopAtApp(pauseOnWindow,needsStill,menuOpen,recording!=null);
+            covered=ScanWindows(layer.desk.iconRoot,workArea,pauseOnWindow,shortScan,out mostlyCovered,out any);
+            windowPaused=HoldForWindows(now,any,menuOpen);
         }
+        static bool CanStopAtApp(bool enabled,bool still,bool menuOpen,bool logging){
+            return enabled && !still && !menuOpen && !logging;
+        }
+        // Keep checking display placement and the active output while paused.
+        // Coalesce refresh-rate queries until a frame or the menu needs one.
+        Screen pendingTiming;
         double FramePeriod(double now,out int sync){
+            if(pendingTiming!=null){
+                Screen display=pendingTiming;
+                pendingTiming=null;
+                refresh=RefreshRate(display);hz=(int)Math.Round(refresh);
+            }
             int limit=DesktopPower.EffectiveCap(cap,power==null?0:power.Limit);
             if(!preview && adaptive)limit=TrainCap(position+Delta(now),limit);
             if(mostlyCovered)limit=DesktopPower.EffectiveCap(limit,30);
@@ -901,7 +923,7 @@ public static partial class Host
                 if(recording!=null && now>=samplePoll){SamplePerformance(now);samplePoll=now+1;}
                 if(activate.WaitOne(0) && !yielding)ShowMenu();
             }
-            if(YieldToSaver(now)){clock.Wait(.25);return;}
+            if(YieldToSaver(now)){clock.Rest(.25);return;}
             if(power!=null) {
                 if(power.Changed || now>=powerPoll){
                     if(power.Changed)poll=0;
@@ -1118,16 +1140,28 @@ public static partial class Host
         Console.Error.WriteLine("等待桌面退出超时。");
         return 1;
     }
+    static int ShowStartupReport(){
+        try{
+            MessageBox.Show(AutoLaunch.CurrentUser().LoginReport(),Title+" · 登录启动项",
+                            MessageBoxButtons.OK,MessageBoxIcon.Information);
+            return 0;
+        }catch(Exception ex){
+            MessageBox.Show("无法读取登录启动项。\r\n"+ex.Message,Title,MessageBoxButtons.OK,MessageBoxIcon.Warning);
+            return 1;
+        }
+    }
     public static int Run(string[] args) {
         string mode=args.Length>0?args[0].ToLowerInvariant():"--desktop";
         try{
             if(mode=="--exit")return Stop();
 #if !TEST
+            if(mode=="--check-startup")return ShowStartupReport();
             if(mode=="--enable-startup"||mode=="--disable-startup"){
                 bool on=mode=="--enable-startup";
-                AutoLaunch.CurrentUser().Set(on);
-                MessageBox.Show(on?"已开启登录后自动运行。":"已关闭登录后自动运行。",Title,
-                                MessageBoxButtons.OK,MessageBoxIcon.Information);
+                var config=AutoLaunch.CurrentUser();
+                config.Set(on);
+                MessageBox.Show((on?"已设置登录启动快捷方式。":"已移除登录启动快捷方式。")+
+                                "\r\n\r\n"+config.LoginReport(),Title,MessageBoxButtons.OK,MessageBoxIcon.Information);
                 return 0;
             }
 #endif

@@ -1,4 +1,4 @@
-# 水边的电车 · Mizube Desktop 3.1 RC12
+# 水边的电车 · Mizube Desktop 3.1 RC13
 
 ![水边的电车，富士山下的水塘和列车](https://raw.githubusercontent.com/nisen0808-web/mizube-pond-desktop/v3.0.0/releases/v3.0.0/pond.png)
 
@@ -12,7 +12,19 @@ Windows 10 / 11 x64 动态桌面，原画为 7680 × 2160。程序离线运行�
 
 退出旧版后，双击 `Mizube.exe` 或在预览中点「设为桌面」。首次成功应用时默认开启当前用户登录自启，可以在托盘关闭。运行 `Restore.cmd` 可结束当前桌面。
 
-切回 [RC11](https://github.com/nisen0808-web/mizube-pond-desktop/releases/tag/v3.1.0-rc.11) 或更早版本前，先在 RC12 关闭登录自启，再退出 RC12 并在目标目录启用旧版。移除 RC12 文件夹前请先在 Windows 更换屏保。
+## 下次登录会启动哪个版本
+
+下载或预览新版本不会切换启动项。将 Windows x64 ZIP 完整解压到固定目录，双击 `CheckStartup.cmd` 可以查看本程序版本、登录快捷方式上记录的版本和目标路径。这个检查不写入启动项，也不会退出当前桌面。
+
+需要在下次登录运行 RC13 时，在新目录双击 `EnableStartup.cmd`，确认提示中的目标路径指向新目录。如果此前在 Windows 的「启动应用」中禁用了它，还需在系统设置中启用。屏保单独设置，原有选择和等待时间不会因这个操作改变。
+
+切回 [RC12](https://github.com/nisen0808-web/mizube-pond-desktop/releases/tag/v3.1.0-rc.12) 或更早版本前，先在 RC13 关闭登录自启，再退出 RC13 并在目标目录启用旧版。移除 RC13 文件夹前请先在 Windows 更换屏保。
+
+## RC13 减少暂停时的后台工作
+
+已显示桌面画面后，如果开启了「本屏有应用窗口时暂停」，找到第一个符合条件的窗口就可以暂停，省去后续窗口的检查。首次显示、切换列车需要更新静帧、打开菜单检测或记录性能时仍检查完整遮挡情况。没有符合条件的窗口时照常计算完全遮挡和部分遮挡。
+
+暂停时继续检测显示器位置、窗口、锁屏和电源状态。查询刷新率推迟到计算下一帧或菜单显示帧率时。普通暂停和等候屏保结束时使用 Windows 消息队列的超时唤醒，播放时仍按原有时钟调度。此版没有调整画质、帧率上限或显存释放时间。
 
 ## RC12 降低原画播放时的专用显存
 
@@ -97,7 +109,7 @@ qa\CheckGpu.cmd
 [Windows 构建工作流](.github/workflows/publish-v31.yml) 从同次提交的干净源码包编译，运行 CPU 检查，核对 ZIP、生成构建来源证明并在发布前验证。显卡检查在本机单独运行。EXE 未做 Windows 代码签名。安装 GitHub CLI 后可以验证下载的 Windows 包。
 
 ```sh
-gh attestation verify Mizube_Desktop_3.1_RC12_Windows_x64.zip --repo nisen0808-web/mizube-pond-desktop --signer-workflow nisen0808-web/mizube-pond-desktop/.github/workflows/publish-v31.yml
+gh attestation verify Mizube_Desktop_3.1_RC13_Windows_x64.zip --repo nisen0808-web/mizube-pond-desktop --signer-workflow nisen0808-web/mizube-pond-desktop/.github/workflows/publish-v31.yml
 ```
 
 ## RC6 的改动

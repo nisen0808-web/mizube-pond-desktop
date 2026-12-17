@@ -121,7 +121,61 @@ class CoverageTest {
             }
         }
     }
+    delegate bool Visit(Rectangle area,Rectangle frame,bool solid,bool app,bool stop,
+                        ref List<Rectangle> visible,out bool covered);
+    static readonly Visit See=Bind<Visit>("ConsiderWindow");
+    static void CheckIdleScan(){
+        var runner=typeof(Host).GetNestedType("Runner",BindingFlags.NonPublic);
+        var gate=runner.GetMethod("CanStopAtApp",BindingFlags.NonPublic|BindingFlags.Static);
+        for(int i=0;i<16;i++){
+            bool accept=(bool)gate.Invoke(null,new object[]{(i&1)!=0,(i&2)!=0,(i&4)!=0,(i&8)!=0});
+            Check(accept==(i==1),"first-frame, preference, menu and logging gates "+i);
+        }
+        Rectangle area=new Rectangle(-7680,-20,7680,2088);
+        Rectangle small=new Rectangle(-3,0,1,1);
+        Rectangle left=new Rectangle(-7680,-20,3840,2088);
+        Rectangle right=new Rectangle(-3840,-20,3840,2088);
+        bool full;
+        List<Rectangle> parts=null;
+        Check(See(area,small,true,true,true,ref parts,out full) && !full && parts==null,
+              "one pixel application stops without creating a fragment list");
+        Check(See(area,small,false,true,true,ref parts,out full) && !full && parts==null,
+              "layered app stops without claiming coverage");
+        Check(!See(area,small,false,false,true,ref parts,out full) && parts==null,"ignored overlay");
+        Check(!See(area,small,true,true,false,ref parts,out full),"initial still needs remaining stack");
+        Check(!See(area,left,true,true,false,ref parts,out full),"first snapped half");
+        Check(See(area,right,true,true,false,ref parts,out full) && full,"hidden behind both halves");
+        parts=null;
+        Check(See(area,area,true,false,true,ref parts,out full) && full && parts==null,"opaque tool covers display");
+        // Compare the old full subtraction decision with the shipping early exit.
+        // Use identical post-filter frames; this does not time Win32 calls.
+        var random=new Random(31013);
+        int slow=0,fast=0;
+        for(int t=0;t<4096;t++){
+            bool seen=false,covered=false,stopped=false,pause=false;
+            var reference=new List<Rectangle>{area};
+            parts=null;
+            for(int n=0;n<24;n++){
+                var box=new Rectangle(random.Next(-7680,-1),random.Next(-20,2067),
+                                      random.Next(1,4000),random.Next(1,1300));
+                bool solid=random.Next(3)!=0,app=t%5!=0 && random.Next(4)==0;
+                slow++;seen|=app;
+                if(solid && Hits(reference,box))Cut(reference,box);
+                covered=reference.Count==0;
+                if(!stopped){
+                    fast++;
+                    stopped=See(area,box,solid,app,true,ref parts,out full);
+                    pause=full || app;
+                }
+                if(covered || reference.Count>256)break;
+            }
+            Check(pause==(covered||seen),"stack decision "+t);
+        }
+        Check(fast<slow,"short scan removes unnecessary work");
+        Console.WriteLine("PASS RC13 simulated window stacks=4096 full visits="+slow+" early visits="+fast);
+    }
     static void Main(){
+        CheckIdleScan();
         var a=new Rectangle(-7680,-72,7680,2088);
         var active=Bind<Func<Rectangle,Rectangle,int,string,bool>>("ApplicationIntersects");
         var small=new Rectangle(-100,-10,90,40);

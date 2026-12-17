@@ -85,9 +85,28 @@ public static partial class Host {
         return InspectWindows(anchor,area,false,out mostlyCovered,out ignored);
     }
     static bool InspectWindows(IntPtr anchor,Rectangle area,bool checkApps,out bool mostlyCovered,out bool hasApp){
+        return ScanWindows(anchor,area,checkApps,false,out mostlyCovered,out hasApp);
+    }
+
+    // A qualifying application is enough to keep a finished still on screen.
+    // Never infer full coverage from application presence alone. Delay creating
+    // the fragment list until a partial opaque window must actually be cut out.
+    static bool ConsiderWindow(Rectangle area,Rectangle frame,bool opaque,bool app,bool stopAtApp,
+                               ref List<Rectangle> visible,out bool covered){
+        covered=opaque && frame.Contains(area);
+        if(covered || (stopAtApp && app))return true;
+        if(!opaque || !area.IntersectsWith(frame))return false;
+        if(visible==null)visible=new List<Rectangle>(4){area};
+        if(!IntersectsVisible(visible,frame))return false;
+        SubtractFrame(visible,frame);
+        covered=visible.Count==0;
+        return covered || visible.Count>MaxFragments;
+    }
+    static bool ScanWindows(IntPtr anchor,Rectangle area,bool checkApps,bool stopAtApp,
+                            out bool mostlyCovered,out bool hasApp){
         mostlyCovered=hasApp=false;
         if(anchor==Z || area.Width<=0 || area.Height<=0)return false;
-        var visible=new List<Rectangle>{area};
+        List<Rectangle> visible=null;
         // Walk only siblings above the desktop icon host or preview form.
         // Bound the walk like Follows in case the shell changes underneath us.
         IntPtr h=anchor;
@@ -100,6 +119,8 @@ public static partial class Host {
             Rectangle outer=Rectangle.FromLTRB(r.l,r.t,r.r,r.b);
             if(!area.IntersectsWith(outer))continue;
             int style=GetWindowLong(h,-20);
+            // Both the application and opaque-coverage rules exclude these styles.
+            if((style&(Transparent|NoActivate))!=0)continue;
             bool opaque=OpaqueCandidate(style,false);
             if(!opaque && (!checkApps || hasApp))continue;
             string type=Class(h);
@@ -117,14 +138,11 @@ public static partial class Host {
                     outer.Left+r.l,outer.Top+r.t,outer.Left+r.r,outer.Top+r.b));
                 hasApp=shape.Width>0 && shape.Height>0 && area.IntersectsWith(shape);
             }
-            if(!opaque || !framed || !IntersectsVisible(visible,frame))continue;
-            if(!RectangularWindow(kind,Rectangle.FromLTRB(r.l,r.t,r.r,r.b),outer.Size))continue;
-            if(CoversWorkArea(area,frame,style,false))return true;
-            SubtractFrame(visible,frame);
-            if(visible.Count==0)return true;
-            if(visible.Count>MaxFragments)return false;
+            bool solid=opaque && framed && RectangularWindow(kind,Rectangle.FromLTRB(r.l,r.t,r.r,r.b),outer.Size);
+            bool full;
+            if(ConsiderWindow(area,frame,solid,hasApp,stopAtApp,ref visible,out full))return full;
         }
-        mostlyCovered=MostlyCovered(visible,area);
+        mostlyCovered=visible!=null && MostlyCovered(visible,area);
         return false;
     }
 }

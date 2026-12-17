@@ -94,6 +94,8 @@ class StartupCheck {
             Call(target,"SaveTo",link);
             Description(link,prefix+"99.0.0-rc.1");
             string before=Bytes(link);
+            Check(((string)Call(current,"LoginReport")).Contains("99.0.0-rc.1") && Bytes(link)==before,
+                  "read-only report shows recorded newer release, same path="+(target==current));
             Check(Read(current)=="Newer"&&!(bool)Call(current,"ConfigureDefault")&&Bytes(link)==before,
                   "newer link protected automatically, same path="+(target==current));
             Call(current,"Set",true);
@@ -128,6 +130,8 @@ class StartupCheck {
         var identity=(System.Xml.XmlElement)manifest.GetElementsByTagName("assemblyIdentity")[0];
         Check(app.GetName().Version.ToString()==identity.GetAttribute("version"),"release version matches manifest");
         Check(Read(unit)=="Missing","fresh profile");
+        Check(((string)Call(unit,"LoginReport")).Contains("未找到") && !File.Exists(lnk),
+              "read-only check leaves a fresh profile alone");
         Check((bool)Call(unit,"ConfigureDefault")&&Read(unit)=="Current"&&File.Exists(lnk),"first successful setup, Unicode and spaces");
         DateTime stamp=File.GetLastWriteTimeUtc(lnk);
         Check(!(bool)Call(unit,"ConfigureDefault")&&stamp==File.GetLastWriteTimeUtc(lnk),"repeat without rewriting");
@@ -135,6 +139,10 @@ class StartupCheck {
         Directory.CreateDirectory(Path.GetDirectoryName(moved));File.Copy(exe,moved);
         object upgrade=Fixture(root,moved);
         Check(Read(upgrade)=="Moved","moved program detected");
+        string beforeCheck=Bytes(lnk);
+        string here=(string)Call(unit,"LoginReport"),there=(string)Call(upgrade,"LoginReport");
+        Check(here.Contains("指向当前程序") && there.Contains("指向其他目录") && there.Contains(exe) &&
+              Bytes(lnk)==beforeCheck,"login report identifies other directory and preserves link bytes");
         Check((bool)Call(upgrade,"ConfigureDefault")&&Read(upgrade)=="Current"&&Directory.GetFiles(Path.GetDirectoryName(lnk)).Length==1,"path update, single shortcut");
         Versions(root,lnk,unit,upgrade);
         Call(upgrade,"Set",false);

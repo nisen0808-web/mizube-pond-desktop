@@ -18,7 +18,7 @@ internal sealed class AutoLaunch
     // their automatic path repair from taking back a newer login shortcut.
     const string LegacyOwner="Mizube Desktop | 水边的电车 | 登录后启动";
     const string Prefix=LegacyOwner+" | v";
-    static readonly string Release=((AssemblyInformationalVersionAttribute)
+    internal static readonly string Release=((AssemblyInformationalVersionAttribute)
         Attribute.GetCustomAttribute(typeof(AutoLaunch).Assembly,typeof(AssemblyInformationalVersionAttribute))).InformationalVersion;
     static readonly string Owner=Prefix+Release;
     internal enum State { Missing, Current, Moved, Other, Newer }
@@ -111,6 +111,18 @@ internal sealed class AutoLaunch
         } finally {Marshal.FinalReleaseComObject(link);}
     }
     internal State Read(){return Inspect(Shortcut).state;}
+    // Inspect the owned link only. Never resolve, execute or query a target
+    // on a different drive just to display the version recorded on the link.
+    internal string LoginReport(){
+        Entry item=Inspect(Shortcut);
+        string heading="本程序版本  "+Release+"\r\n";
+        if(item.state==State.Missing)return heading+"未找到本程序的登录快捷方式。";
+        if(item.state==State.Other)return heading+"无法识别同名启动项，未确认目标版本。";
+        string tag=item.owner==LegacyOwner?"旧版未标记版本":item.owner.Substring(Prefix.Length);
+        string location=Same(item.target,path)?"指向当前程序":"指向其他目录";
+        return heading+"登录快捷方式"+location+"\r\n快捷方式记录的版本  "+tag+
+            "\r\n目标路径  "+item.target+"\r\n\r\n请保留目标文件夹。Windows 启动应用中的禁用设置仍然有效。";
+    }
     void Remember() {
         if(File.Exists(Marker))return;
         Directory.CreateDirectory(Path.GetDirectoryName(Marker));
