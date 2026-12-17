@@ -1,0 +1,143 @@
+// Isolated synthetic desktop and real D3D resources. Only the timeout and
+// window flags are injected. Never touches Explorer, startup or user settings.
+using System;
+using System.Collections;
+using System.Diagnostics;
+using System.Drawing;
+using System.Reflection;
+using System.Threading;
+using System.Windows.Forms;
+
+class ParkTest {
+    const BindingFlags All=BindingFlags.Public|BindingFlags.NonPublic|BindingFlags.Instance|BindingFlags.Static;
+    static object New(string name,params object[] args){
+        return Activator.CreateInstance(typeof(Host).GetNestedType(name,All),All,null,args,null);
+    }
+    static object Get(object o,string n){return o.GetType().GetField(n,All).GetValue(o);}
+    static void Set(object o,string n,object v){o.GetType().GetField(n,All).SetValue(o,v);}
+    static object Call(object o,string n,params object[] a){return o.GetType().GetMethod(n,All).Invoke(o,a);}
+    static void Require(bool ok,string what){
+        if(!ok)throw new Exception(what);
+        Console.WriteLine("PASS "+what);
+    }
+    static bool Parked(Renderer r){return (bool)typeof(Renderer).GetProperty("Parked",All).GetValue(r,null);}
+    static int Count(Renderer r){return ((IDictionary)Get(r,"textures")).Count;}
+    static void Step(object runner){
+        Set(runner,"poll",double.MaxValue);Set(runner,"windowPoll",double.MaxValue);
+        Call(runner,"Step");
+    }
+    static void Expire(object run){
+        Set(run,"parkAt",-1.0);
+        Step(run);
+    }
+    static void Wait(object queue){
+        var clock=Stopwatch.StartNew();
+        for(;;){
+            lock(Get(queue,"gate"))if(!(bool)Get(queue,"working"))return;
+            if(clock.Elapsed.TotalSeconds>90)throw new TimeoutException();
+            Thread.Sleep(10);
+        }
+    }
+    static void SaverDuringWake(bool shortVisit){
+        var key=@"Local\Mizube.Test."+Guid.NewGuid().ToString("N");
+        var lease=typeof(Host).Assembly.GetType("SaverLease",true);
+        using(var run=(IDisposable)New("Runner",false,null,null))
+        using(var desktop=(IDisposable)Activator.CreateInstance(lease,All,null,new object[]{key},null))
+        using(var saver=(IDisposable)Activator.CreateInstance(lease,All,null,new object[]{key},null)){
+            Set(run,"desktopLease",desktop);
+            var queue=Get(run,"replacement");
+            Require((bool)Call(desktop,"TryDrawing"),"drawing lease acquired");
+            // Keep the real worker queued until the saver has arrived.
+            lock(Get(queue,"gate")){
+                Set(run,"waking",true);Set(run,"suspended",true);
+                Call(queue,"TryWake",IntPtr.Zero,640,180,null,0d,0d);
+                Require((bool)Get(queue,"working") && (bool)Call(saver,"TrySaver"),"saver during pending wake");
+                Require((bool)Call(run,"YieldToSaver",1d) && (bool)Call(saver,"DrawingPresent"),"hold lease until cancellation drains");
+                if(shortVisit)saver.Dispose();
+            }
+            Wait(queue);
+            if(!shortVisit){
+                Require((bool)Call(run,"YieldToSaver",2d) && (bool)Call(run,"YieldToSaver",3d) &&
+                    !(bool)Call(saver,"DrawingPresent"),"lease released without duplicate ownership");
+                saver.Dispose();
+            }
+            Require(!(bool)Call(run,"YieldToSaver",4d) && (bool)Call(desktop,"DrawingPresent") &&
+                Get(queue,"ready")==null && !(bool)Get(run,"waking"),"drawing resumes after saver, short="+shortVisit);
+        }
+    }
+    static void Run(){
+        SaverDuringWake(false);SaverDuringWake(true);
+        using(var stop=new EventWaitHandle(false,EventResetMode.ManualReset))
+        using(var activate=new EventWaitHandle(false,EventResetMode.AutoReset))
+        using(var root=(IDisposable)New("MockWindow",IntPtr.Zero,false))
+        using(var backing=(IDisposable)New("MockWindow",((NativeWindow)root).Handle,false))
+        using(var icons=(IDisposable)New("MockWindow",((NativeWindow)root).Handle,true))
+        using(var run=(IDisposable)New("Runner",false,stop,activate)){
+            var desk=New("Desk");
+            IntPtr parent=((NativeWindow)root).Handle;
+            Set(desk,"prog",parent);Set(desk,"parent",parent);Set(desk,"iconRoot",parent);
+            Set(desk,"icons",((NativeWindow)icons).Handle);Set(desk,"backing",((NativeWindow)backing).Handle);
+            object[] coords={parent,null};
+            Require((bool)typeof(Host).GetMethod("GetWindowRect",All).Invoke(null,coords),"mock bounds");
+            var box=new Rectangle((int)Get(coords[1],"l")+20,(int)Get(coords[1],"t")+20,640,180);
+            var view=(NativeWindow)New("Surface",desk,box);
+            Set(run,"layer",view);
+            Call(run,"Load",view.Handle,640,180);
+            Call(run,"Seek",383.0);
+            var queue=Get(run,"replacement");
+            var first=(Renderer)Get(run,"renderer");
+            var swap=Get(first,"swap");
+            // Do not require a visible desktop. Draw still calls the real DXGI
+            // Present. A hidden test surface may return STATUS_OCCLUDED.
+            Step(run);
+            Set(run,"needsStill",false);
+            Set(run,"windowPaused",true);Step(run);
+            double now=(double)Get(run,"clock").GetType().GetProperty("Now").GetValue(Get(run,"clock"),null);
+            Require((double)Get(run,"parkAt")>now+25 && !Parked(first) && Count(first)==61,"short pause retains only scene textures");
+            Set(run,"windowPaused",false);Step(run);
+            Require((double)Get(run,"parkAt")==0 && first==Get(run,"renderer"),"brief interruption reuses device");
+            Set(run,"covered",true);Step(run);
+            double scene=(double)Get(run,"position"),sky=(double)Get(run,"skyPosition");
+            Expire(run);
+            Require(Parked(first) && Count(first)==0 && swap.Equals(Get(first,"swap")) &&
+                    (IntPtr)Get(first,"rt")!=IntPtr.Zero,"unload while preserving swap and target");
+            Call(first,"Park");
+            Require((IntPtr)Get(first,"skyView")==IntPtr.Zero && (IntPtr)Get(first,"ps")==IntPtr.Zero,"idempotent release");
+            Call(run,"Toggle");Set(run,"covered",false);Step(run);
+            Require(!(bool)Get(run,"waking") && (bool)Get(run,"paused"),"manual pause prevents reload");
+            Call(run,"Toggle");
+            Step(run);
+            Require((bool)Get(run,"waking"),"async reload queued");
+            Set(run,"windowPaused",true);Step(run);Wait(queue);
+            Require(Get(queue,"ready")==null && !(bool)Get(run,"waking") && Parked(first),"new window cancels in-flight reload");
+            Set(run,"windowPaused",false);Step(run);Wait(queue);
+            var stale=(Renderer)Get(queue,"ready");
+            Require(stale!=null,"ready candidate");
+            Renderer.EfficientGraphics=true;Call(run,"RefreshGraphics");
+            Require((IntPtr)Get(stale,"device")==IntPtr.Zero,"changed quality retires old candidate");
+            Step(run);Wait(queue);Step(run);
+            var next=(Renderer)Get(run,"renderer");
+            Require(next!=first && !Parked(next) && Count(next)==61 && (bool)Get(next,"efficient") &&
+                    (IntPtr)Get(first,"device")==IntPtr.Zero,"wake with latest settings and retire old device");
+            Require(scene==(double)Get(run,"position") && sky==(double)Get(run,"skyPosition"),"both clocks held through handoff");
+            Step(run);
+            Require(!(bool)Get(run,"suspended"),"resume playback");
+            Call(run,"Toggle");Step(run);Expire(run);
+            Require(Parked(next) && (IntPtr)Get(next,"skyView")==IntPtr.Zero,"manual pause releases sky cache");
+            Call(run,"Seek",76.0);Step(run);Wait(queue);Step(run);
+            Require((bool)Get(run,"paused") && !Parked((Renderer)Get(run,"renderer")) &&
+                    (double)Get(run,"position")%300==76,"seek supplies a still without unpausing");
+            Set(run,"covered",true);
+            Set(run,"firstParkHandles",-720);Expire(run);
+            Require((bool)Get(run,"keepWarm") && !Parked((Renderer)Get(run,"renderer")) &&
+                (bool)Get(run,"suspended"),"handle guard stops further reloads but still pauses");
+            Set(run,"keepWarm",false);Set(run,"firstParkHandles",0);Expire(run);
+            Call(run,"Recover",new InvalidOperationException("Synthetic shell loss"));
+            Require(Get(run,"renderer")==null && Get(run,"layer")==null,"do not reattach a parked device");
+        }
+    }
+    [STAThread] static int Main(){
+        try{Run();return 0;}
+        catch(Exception ex){Console.Error.WriteLine(ex);return 1;}
+    }
+}

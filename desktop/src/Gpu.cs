@@ -127,7 +127,8 @@ public sealed unsafe partial class Renderer : IDisposable {
     }
     static void Drop(ref IP handle) { if(handle!=Nil){ Marshal.Release(handle); handle=Nil; } }
     public Renderer(IP hwnd,int w,int h) : this(hwnd,w,h,false) {}
-    internal Renderer(IP hwnd,int w,int h,bool hardwareOnly) {
+    internal Renderer(IP hwnd,int w,int h,bool hardwareOnly) : this(hwnd,w,h,hardwareOnly,null) {}
+    internal Renderer(IP hwnd,int w,int h,bool hardwareOnly,Func<bool> cancelled) {
         try {
             Swap desc=new Swap{w=w,h=h,den=1,fmt=87,samples=1,usage=32,buffers=2,window=hwnd,windowed=1,effect=0};
             IP d=Nil,c=Nil,s=Nil;
@@ -160,7 +161,7 @@ public sealed unsafe partial class Renderer : IDisposable {
             Check(Method<State>(d,20)(d,bd,out blend),"Premultiplied alpha");
             int* rd=stackalloc int[10];for(int i=0;i<10;i++)rd[i]=0;rd[0]=3;rd[1]=1;rd[6]=1;
             Check(Method<State>(d,22)(d,rd,out raster),"Rasterizer");
-            LoadTextures();
+            LoadTextures(cancelled);
             Method<BindProgram>(c,11)(c,vs,Nil,0);
             SelectPixel(ps);
             IP p=constant;
@@ -214,12 +215,27 @@ public sealed unsafe partial class Renderer : IDisposable {
             return a;
         }finally{Method<Unmap>(context,15)(context,readback,0);}
     }
-    public void Dispose(){
+    // Keep the HWND and blit swap chain alive so DWM can keep showing the
+    // last present. No readback, redraw or screenshot of the user's desktop.
+    // This renderer is presentation-only until replaced, never rehydrated.
+    internal bool Parked {get;private set;}
+    internal void Park(){
+        if(Parked || context==Nil)return;
+        Parked=true;
+        ReleaseScene();
+        Method<Reset>(context,111)(context); // Flush deferred D3D releases
+    }
+    void ReleaseScene(){
         if(context!=Nil)Method<Reset>(context,110)(context);
         ReleaseOutput();
         ReleasePasses();
         foreach(var pair in textures)Marshal.Release(pair.Value);textures.Clear();
-        Drop(ref readback);Drop(ref rt);Drop(ref screen);Drop(ref swap);
-        Drop(ref constant);Drop(ref blend);Drop(ref raster);Drop(ref cloudWrap);Drop(ref sampler);Drop(ref ps);Drop(ref vs);Drop(ref context);Drop(ref device);
+        Drop(ref readback);
+        Drop(ref constant);Drop(ref blend);Drop(ref raster);Drop(ref cloudWrap);Drop(ref sampler);Drop(ref ps);Drop(ref vs);
+    }
+    public void Dispose(){
+        ReleaseScene();
+        Drop(ref rt);Drop(ref screen);Drop(ref swap);
+        Drop(ref context);Drop(ref device);
     }
 }

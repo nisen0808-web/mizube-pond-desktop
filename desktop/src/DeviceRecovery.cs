@@ -57,6 +57,8 @@ internal sealed class RendererChange {
     int generation;
     bool working,interrupted;
     Renderer ready;
+    Exception wakeFailure;
+    internal bool Busy {get{lock(gate)return working;}}
     double due,resumeDue;
     double qualityRetry=InterruptedInterval;
 
@@ -71,7 +73,7 @@ internal sealed class RendererChange {
     void Cancel(double? next){
         Renderer discard;
         lock(gate){
-            discard=ready; ready=null;
+            discard=ready; ready=null; wakeFailure=null;
             if(next.HasValue){
                 ++generation;
                 due=next.Value;
@@ -93,14 +95,19 @@ internal sealed class RendererChange {
         return false;
     }
 
-    void Prepare(int ticket,bool hardwareOnly){
+    void Prepare(int ticket,bool hardwareOnly,bool waking=false){
         lock(gate){
             if(!CanContinue(ticket)){working=false;return;}
         }
         Renderer fresh=null;
         try {
-            fresh=new Renderer(IntPtr.Zero,4,4,hardwareOnly);
+            fresh=new Renderer(IntPtr.Zero,4,4,hardwareOnly,delegate {
+                lock(gate)return ticket!=generation || interrupted;
+            });
+        } catch(OperationCanceledException) {
+            lock(gate)CanContinue(ticket);
         } catch(Exception e) {
+            if(waking)lock(gate){if(CanContinue(ticket))wakeFailure=e;}
             System.Diagnostics.Trace.WriteLine("Mizube device retry: "+e.Message);
         }
         Complete(ticket,fresh);
@@ -112,6 +119,37 @@ internal sealed class RendererChange {
         }
         // Do not start another full texture load while freeing this one.
         try{fresh.Dispose();}finally{lock(gate)working=false;}
+    }
+
+    // Wake is urgent, unlike an optional WARP/quality upgrade. Share the same
+    // worker slot so two complete texture sets can never load concurrently.
+    internal Renderer TryWake(IntPtr hwnd,int width,int height,string output,double sample,double sky){
+        Renderer fresh;
+        int ticket;
+        lock(gate){
+            if(working)return null;
+            if(wakeFailure!=null)throw new InvalidOperationException("Scene reload failed",wakeFailure);
+            ticket=generation;
+            fresh=ready;ready=null;
+            if(fresh==null){
+                interrupted=false;
+                working=ThreadPool.QueueUserWorkItem(delegate{Prepare(ticket,false,true);});
+                if(!working)throw new InvalidOperationException("Cannot schedule scene reload");
+                return null;
+            }
+        }
+        try{
+            if(!fresh.MatchesSettings)return null;
+            fresh.AttachWindow(hwnd,width,height);
+            fresh.SetOutput(output);
+            if(!CanContinue(ticket))return null;
+            fresh.Draw(sample,sky,false);
+            if(!CanContinue(ticket))return null;
+            if(!fresh.DeviceHealthy)throw new InvalidOperationException("Device lost while waking");
+            // If occluded, hand off once and let the host probe visibility.
+            // Discarding here would continuously re-decode the scene.
+            var result=fresh;fresh=null;return result;
+        }finally{if(fresh!=null)fresh.Dispose();}
     }
 
     internal Renderer TryFrame(Renderer original,double now,IntPtr hwnd,int width,int height,double sample,double sky){

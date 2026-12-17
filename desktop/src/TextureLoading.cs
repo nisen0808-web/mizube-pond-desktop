@@ -31,14 +31,15 @@ public sealed unsafe partial class Renderer {
             if(stream!=null)stream.Dispose();
         }
     }
-    void LoadTextures(){
+    void LoadTextures(Func<bool> cancelled){
         var assembly=Assembly.GetExecutingAssembly();
         var names=new List<string>();
         foreach(var n in assembly.GetManifestResourceNames())
-            if(n.EndsWith(".png",StringComparison.Ordinal))names.Add(n);
+            if(n!="SaverPreview.png" && n.EndsWith(".png",StringComparison.Ordinal))names.Add(n);
         // Bound simultaneous decodes; only the owning thread touches D3D.
         int max=Math.Max(1,Math.Min(3,Environment.ProcessorCount));
         for(int start=0;start<names.Count;start+=max){
+            if(cancelled!=null && cancelled())throw new OperationCanceledException();
             var batch=new Decoded[Math.Min(max,names.Count-start)];
             try{
                 Parallel.For(0,batch.Length,delegate(int index){
@@ -46,6 +47,7 @@ public sealed unsafe partial class Renderer {
                     d.Read(assembly,names[start+index],efficient);
                 });
                 foreach(var d in batch){
+                    if(cancelled!=null && cancelled())throw new OperationCanceledException();
                     textures.Add(d.id,UploadOptional(d.id,d.data));
                     if(d.plan!=null)croppedCells.Add(d.id,d.plan);
                 }

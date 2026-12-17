@@ -89,6 +89,7 @@ public sealed unsafe partial class Renderer {
         Draw(seconds,seconds,vsync);
     }
     public void Draw(double seconds,double skySeconds,bool vsync){
+        if(Parked)throw new InvalidOperationException("Scene resources have been released.");
         double t=Math.Round((seconds%300+300)%300,9)%300;
         double k=Panorama?Math.Min(width/15360.0,height/4320.0):Math.Max(width/15360.0,height/4320.0);
         scaleX=(float)(k*15360/width);scaleY=(float)(k*4320/height);
