@@ -17,6 +17,7 @@ internal sealed class DesktopPreferences
     public bool EvenCadence=true;
     public bool Adaptive;
     public bool EfficientGraphics,LowMemory;
+    public bool PauseOnWindow=true;
 
     const string FileName="display.v1";
     const string Prefix=@"\\.\DISPLAY";
@@ -62,7 +63,7 @@ internal sealed class DesktopPreferences
             // from a truncated write. Reject a bad record as a whole.
             string[] fields=line.Split('|');
             bool legacy=fields.Length==5 && fields[0]=="Mizube1" && fields[4]=="end";
-            int flags=fields[0]=="Mizube3"?4:fields[0]=="Mizube2"?3:0;
+            int flags=fields[0]=="Mizube4"?5:fields[0]=="Mizube3"?4:fields[0]=="Mizube2"?3:0;
             if(!legacy && (fields.Length!=6 || flags==0 || fields[5]!="end" ||
                 fields[4].Length!=flags || fields[4].Trim('0','1').Length!=0))return defaults;
             int cap;
@@ -71,7 +72,8 @@ internal sealed class DesktopPreferences
                (fields[2]!="0" && fields[2]!="1") || !ValidMonitor(fields[3]))return defaults;
             return new DesktopPreferences{Cap=cap,Panorama=fields[2]=="1",
                 EvenCadence=legacy || fields[4][0]=='1',Adaptive=!legacy && fields[4][1]=='1',
-                EfficientGraphics=!legacy && fields[4][2]=='1',LowMemory=flags==4 && fields[4][3]=='1',
+                EfficientGraphics=!legacy && fields[4][2]=='1',LowMemory=flags>=4 && fields[4][3]=='1',
+                PauseOnWindow=flags<5 || fields[4][4]=='1',
                 Monitor=fields[3].Length==0?null:fields[3]};
         } catch(Exception e) { if(!FileError(e))throw; return defaults; }
     }
@@ -82,9 +84,11 @@ internal sealed class DesktopPreferences
             string folder=Path.GetDirectoryName(path);
             Directory.CreateDirectory(folder);
             string pending=Path.Combine(folder,"display-"+Guid.NewGuid().ToString("N")+".tmp");
-            byte[] bytes=Encoding.UTF8.GetBytes("Mizube3|"+Cap.ToString(CultureInfo.InvariantCulture)+
+            // Retain the older record when the new preference is at its default.
+            byte[] bytes=Encoding.UTF8.GetBytes((PauseOnWindow?"Mizube3|":"Mizube4|")+Cap.ToString(CultureInfo.InvariantCulture)+
                 (Panorama?"|1|":"|0|")+Monitor+"|"+(EvenCadence?"1":"0")+
-                (Adaptive?"1":"0")+(EfficientGraphics?"1":"0")+(LowMemory?"1":"0")+"|end");
+                (Adaptive?"1":"0")+(EfficientGraphics?"1":"0")+(LowMemory?"1":"0")+
+                (PauseOnWindow?"":"0")+"|end");
             bool created=false;
             try {
                 using(var stream=new FileStream(pending,FileMode.CreateNew,FileAccess.Write,FileShare.None)) {

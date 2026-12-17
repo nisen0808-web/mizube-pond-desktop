@@ -6,6 +6,7 @@
 /win32manifest:app.manifest
 /win32icon:mizube.ico
 /resource:obj\Scene.shaders,Scene.shaders
+/resource:SaverPreview.png,SaverPreview.png
 /r:System.Drawing.dll
 /r:System.Windows.Forms.dll
 /r:System.Core.dll

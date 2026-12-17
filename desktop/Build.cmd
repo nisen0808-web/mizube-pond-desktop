@@ -11,4 +11,6 @@ if errorlevel 1 exit /b 1
 obj\ShaderBuild.exe
 if errorlevel 1 exit /b 1
 "%csc%" @Build.rsp %target% src\*.cs
+if errorlevel 1 exit /b 1
+if /i not "%~1"=="test" copy /y /b Mizube.exe Mizube.scr >nul
 exit /b %errorlevel%

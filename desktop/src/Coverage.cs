@@ -11,6 +11,8 @@ public static partial class Host {
 
     [DllImport("user32.dll",ExactSpelling=true)]
     static extern int GetWindowRgnBox(IntPtr hwnd,out RC bounds);
+    [DllImport("kernel32.dll")] static extern uint GetCurrentProcessId();
+    [DllImport("user32.dll")] static extern bool GetLayeredWindowAttributes(IntPtr h,out uint key,out byte alpha,out uint flags);
 
     static bool OpaqueCandidate(int exStyle,bool cloaked){
         return !cloaked && (exStyle & (Transparent|Layered|NoActivate|NoRedirect))==0;
@@ -22,6 +24,22 @@ public static partial class Host {
     static bool DesktopOrShell(string type){
         return String.IsNullOrEmpty(type) || type=="Progman" || type=="WorkerW" ||
                type=="SHELLDLL_DefView" || type=="Shell_TrayWnd" || type=="Shell_SecondaryTrayWnd";
+    }
+    // A visible application need not have focus or be opaque. Keep floating
+    // tools, menus, pass-through overlays and the desktop itself out of this rule.
+    static bool ApplicationIntersects(Rectangle area,Rectangle frame,int style,string type){
+        const int ToolWindow=0x80,AppWindow=0x40000;
+        return area.Width>0 && area.Height>0 && frame.Width>0 && frame.Height>0 &&
+               (style&(NoActivate|Transparent))==0 && !DesktopOrShell(type) &&
+               (style&(ToolWindow|AppWindow))!=ToolWindow &&
+               type!="#32768" && type!="tooltips_class32" && area.IntersectsWith(frame);
+    }
+    static bool ApplicationSurface(IntPtr h,int style){
+        uint owner=Pid(h);
+        if(owner==0 || owner==GetCurrentProcessId())return false;
+        uint key,flags;byte alpha;
+        return (style&Layered)==0 || !GetLayeredWindowAttributes(h,out key,out alpha,out flags) ||
+               (flags&2)==0 || alpha!=0;
     }
     static bool RectangularWindow(int kind,Rectangle region,Size window){
         // Ordinary windows have no explicit region (ERROR). Never fill the
@@ -63,7 +81,11 @@ public static partial class Host {
     }
 
     static bool Covered(IntPtr anchor,Rectangle area,out bool mostlyCovered){
-        mostlyCovered=false;
+        bool ignored;
+        return InspectWindows(anchor,area,false,out mostlyCovered,out ignored);
+    }
+    static bool InspectWindows(IntPtr anchor,Rectangle area,bool checkApps,out bool mostlyCovered,out bool hasApp){
+        mostlyCovered=hasApp=false;
         if(anchor==Z || area.Width<=0 || area.Height<=0)return false;
         var visible=new List<Rectangle>{area};
         // Walk only siblings above the desktop icon host or preview form.
@@ -76,16 +98,26 @@ public static partial class Host {
             RC r;
             if(!GetWindowRect(h,out r))continue;
             Rectangle outer=Rectangle.FromLTRB(r.l,r.t,r.r,r.b);
-            if(!IntersectsVisible(visible,outer))continue;
+            if(!area.IntersectsWith(outer))continue;
             int style=GetWindowLong(h,-20);
-            if(!OpaqueCandidate(style,false) || DesktopOrShell(Class(h)))continue;
+            bool opaque=OpaqueCandidate(style,false);
+            if(!opaque && (!checkApps || hasApp))continue;
+            string type=Class(h);
+            if(DesktopOrShell(type))continue;
             int cloaked;
             if(CloakState(h,14,out cloaked,4)!=0 || cloaked!=0)continue;
-            if(WindowFrame(h,9,out r,16)!=0)continue;
+            bool framed=WindowFrame(h,9,out r,16)==0;
             // DWM bounds exclude the invisible resizing border on snapped windows.
-            Rectangle frame=Rectangle.Intersect(outer,Rectangle.FromLTRB(r.l,r.t,r.r,r.b));
-            if(!IntersectsVisible(visible,frame))continue;
+            Rectangle frame=framed?Rectangle.Intersect(outer,Rectangle.FromLTRB(r.l,r.t,r.r,r.b)):outer;
+            if(frame.Width<=0 || frame.Height<=0)continue;
             int kind=GetWindowRgnBox(h,out r);
+            if(kind==1)continue; // NULLREGION
+            if(checkApps && !hasApp && ApplicationIntersects(area,frame,style,type) && ApplicationSurface(h,style)){
+                Rectangle shape=kind==0?frame:Rectangle.Intersect(frame,Rectangle.FromLTRB(
+                    outer.Left+r.l,outer.Top+r.t,outer.Left+r.r,outer.Top+r.b));
+                hasApp=shape.Width>0 && shape.Height>0 && area.IntersectsWith(shape);
+            }
+            if(!opaque || !framed || !IntersectsVisible(visible,frame))continue;
             if(!RectangularWindow(kind,Rectangle.FromLTRB(r.l,r.t,r.r,r.b),outer.Size))continue;
             if(CoversWorkArea(area,frame,style,false))return true;
             SubtractFrame(visible,frame);

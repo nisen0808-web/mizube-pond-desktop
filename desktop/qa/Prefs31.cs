@@ -13,7 +13,7 @@ class Prefs31
     static void Defaulted(string path) {
         var p=DesktopPreferences.Load(path);
         Require(p.Cap==120 && !p.Panorama && p.Monitor==null && p.EvenCadence &&
-            !p.Adaptive && !p.EfficientGraphics && !p.LowMemory,"Expected defaults");
+            !p.Adaptive && !p.EfficientGraphics && !p.LowMemory && p.PauseOnWindow,"Expected defaults");
     }
     static void Main() {
         string folder=Path.Combine(Path.GetTempPath(),"Mizube-Prefs-"+Guid.NewGuid().ToString("N"));
@@ -35,13 +35,19 @@ class Prefs31
             File.WriteAllText(path,"Mizube2|60|0||011|end",new UTF8Encoding(false));
             var draft=DesktopPreferences.Load(path);
             Require(draft.Cap==60 && !draft.EvenCadence && draft.Adaptive && draft.EfficientGraphics && !draft.LowMemory,"older flags");
-            for(int bits=0;bits<16;bits++){
+            File.WriteAllText(path,"Mizube3|144|1||0111|end",new UTF8Encoding(false));
+            var priorRelease=DesktopPreferences.Load(path);
+            Require(old.PauseOnWindow && draft.PauseOnWindow && priorRelease.PauseOnWindow &&
+                    priorRelease.LowMemory && priorRelease.Cap==144,"older preferences enable window pause");
+            for(int bits=0;bits<32;bits++){
+                p.PauseOnWindow=(bits&16)!=0;
                 p.LowMemory=(bits&8)!=0;
                 p.EvenCadence=(bits&1)!=0;p.Adaptive=(bits&2)!=0;p.EfficientGraphics=(bits&4)!=0;
                 Require(p.Save(path),"Save flags");
                 var cfg=DesktopPreferences.Load(path);
                 Require(cfg.EvenCadence==p.EvenCadence && cfg.Adaptive==p.Adaptive &&
-                        cfg.EfficientGraphics==p.EfficientGraphics && cfg.LowMemory==p.LowMemory,"Restore flags");
+                        cfg.EfficientGraphics==p.EfficientGraphics && cfg.LowMemory==p.LowMemory &&
+                        cfg.PauseOnWindow==p.PauseOnWindow,"Restore flags");
             }
             foreach(int cap in DesktopPreferences.Rates)foreach(bool panorama in new[]{false,true})
             foreach(string monitor in new[]{null,"",@"\\.\DISPLAY1",@"\\.\DISPLAY12"}) {
@@ -75,7 +81,8 @@ class Prefs31
                     "Mizube1|60|1||end\n","Mizube1|060|1||end","Mizube1|60|true||end",
                     @"Mizube1|60|1|\\.\DISPLAY-1|end","Mizube1|999|1||end",
                     "Mizube2|60|1||end","Mizube2|60|1||11|end","Mizube2|60|1||1Q0|end",
-                    "Mizube2|60|1||111|","Mizube2|60|1||1100|end","Mizube3|60|1||111|end","Mizube3|60|1||10F0|end",new string('x',200)}) {
+                    "Mizube2|60|1||111|","Mizube2|60|1||1100|end","Mizube3|60|1||111|end","Mizube3|60|1||10F0|end",
+                    "Mizube4|60|1||1100|end","Mizube4|60|1||11002|end",new string('x',200)}) {
                 File.WriteAllText(path,bad,new UTF8Encoding(false));
                 Defaulted(path);
             }

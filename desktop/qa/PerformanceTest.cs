@@ -45,6 +45,34 @@ class PerformanceTest {
             if(i%20==0)guard.Reset();
         }
         Check(guard.Limit(t)==0,"pause resets partial windows");
+        guard.Reset();
+        for(int i=0;i<200;i++)guard.Submitted(t+=.012,1.0/120);
+        Check(guard.Limit(t)==60,"sustained low throughput below the slow-frame threshold");
+        guard.Reset();
+        for(int i=0;i<240;i++)guard.Submitted(t+=.010,1.0/120);
+        Check(guard.Limit(t)==0,"moderate slowdown stays above 75 percent throughput");
+        guard.Reset();
+        for(int i=0;i<200;i++)guard.Submitted(t+=i==90?.9:1.0/120,1.0/120);
+        Check(guard.Limit(t)==0,"one long stall does not dominate throughput");
+        guard.Reset();
+        // With one second per interval the first two intervals fill the
+        // window too soon. Wait for the third instead of discarding them.
+        for(int i=1;i<=3;i++)guard.Submitted(i,1.0/120);
+        Check(guard.Limit(3)==0,"wait for enough observations");
+        guard.Submitted(4,1.0/120);
+        Check(guard.Limit(4)==60,"very slow, sparse submissions");
+        guard.Reset();
+        t=1;
+        guard.Submitted(t,1.0/120);
+        for(int i=1;i<=120;i++)guard.Submitted(t+=i%40==0?.36:1.0/120,1.0/120);
+        Check(guard.Limit(t)==60,"repeated long stalls retain their full cost");
+    }
+    static void SoftwarePacing(){
+        double planned=1+1.0/6;
+        Check(LoadGuard.SoftwareDeadline(planned,1,1.02)==planned,"fast WARP preserves deadline");
+        Check(Math.Abs(LoadGuard.SoftwareDeadline(planned,1,1.22)-1.33)<1e-9,"overdue WARP yields CPU");
+        Check(LoadGuard.SoftwareDeadline(planned,1,2)==2.25,"WARP rest bounded to 250 ms");
+        Check(LoadGuard.SoftwareDeadline(planned,1,1)==planned,"zero duration keeps schedule");
     }
     static int Main(){
         try{Run();return 0;}
@@ -52,6 +80,7 @@ class PerformanceTest {
     }
     static void Run(){
         Guard();
+        SoftwarePacing();
         Thread.CurrentThread.CurrentCulture=new CultureInfo("de-DE");
         string dir=Path.Combine(Path.GetTempPath(),"MizubeSampler-"+Guid.NewGuid().ToString("N"));
         string path=Path.Combine(dir,"performance.csv"),prev=Path.ChangeExtension(path,"previous.csv");

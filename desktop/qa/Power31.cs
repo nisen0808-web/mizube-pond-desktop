@@ -97,6 +97,29 @@ class Power31 {
             Call(run,"Step");Check(submits==3,"no test behind cover");
             Put(run,"covered",false);result=0;Call(run,"Step");
             Check(submits==5 && flags==0 && !(bool)Field(run,"suspended"),"test then resume");
+            // Drive the desktop pause gate on our private test surface. No
+            // system focus changes, simulated window pause and Present counter.
+            int start=submits;
+            Put(run,"windowPaused",true);
+            Call(run,"Step");
+            double still=(double)Field(run,"position"),sky=(double)Field(run,"skyPosition");
+            Put(run,"baseTime",(double)Field(run,"baseTime")-600);
+            for(int i=0;i<4;i++)Call(run,"Step");
+            Check(submits==start && (bool)Field(run,"suspended"),"window pause stops all submissions");
+            Check((double)Field(run,"position")==still && (double)Field(run,"skyPosition")==sky,"both clocks held");
+            Put(run,"needsStill",true);Put(run,"covered",true);
+            Call(run,"Step");
+            Check(submits==start,"no first frame under full cover");
+            Put(run,"covered",false);Call(run,"Step");Call(run,"Step");
+            Check(submits==start+1 && (bool)Field(run,"suspended"),"one still on newly exposed surface");
+            Put(run,"windowPaused",false);Call(run,"Step");
+            Check(submits==start+2 && !(bool)Field(run,"suspended"),"back to desktop resumes");
+            Check((double)Field(run,"position")==still && (double)Field(run,"skyPosition")==sky,"no jump");
+            Call(run,"Toggle");Put(run,"windowPaused",true);Call(run,"Step");
+            Put(run,"windowPaused",false);Call(run,"Step");Call(run,"Step");
+            Check((bool)Field(run,"paused") && submits==start+3,"manual pause preserved");
+            Call(run,"Toggle");
+            Console.WriteLine("PASS window pause gate: 0 submissions while held, 1 still on exposure, 600s freeze, manual pause");
             result=Occluded;Put(run,"dirty",true);Call(run,"Step");
             result=unchecked((int)0x887A0005);Put(run,"nextProbe",0.0);
             bool failed=false;

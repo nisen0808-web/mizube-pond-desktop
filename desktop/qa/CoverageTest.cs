@@ -78,6 +78,26 @@ class CoverageTest {
             Rate(run,false,7680,2160,120,120,1);
         }
     }
+    static void CheckWindowTransitions(){
+        var runner=typeof(Host).GetNestedType("Runner",BindingFlags.NonPublic);
+        var run=System.Runtime.Serialization.FormatterServices.GetUninitializedObject(runner);
+        var enabled=runner.GetField("pauseOnWindow",Any);
+        var held=runner.GetField("windowPaused",Any);
+        var method=runner.GetMethod("HoldForWindows",Any);
+        Func<double,bool,bool,bool> sample=delegate(double now,bool active,bool menu){
+            bool hit=(bool)method.Invoke(run,new object[]{now,active,menu});
+            held.SetValue(run,hit);
+            return hit;
+        };
+        enabled.SetValue(run,true);
+        Check(!sample(0,false,false) && sample(.2,true,false),"pause on first window sample");
+        Check(sample(.4,false,false) && sample(.6,true,false),"no playback during window replacement");
+        Check(sample(1,false,true) && sample(4,false,true),"tray does not wake paused desktop");
+        Check(sample(4.2,false,false) && sample(4.25,false,false) && !sample(4.4,false,false),"stable return");
+        Check(!sample(5,false,true) && sample(6,true,false),"tray alone does not pause");
+        enabled.SetValue(run,false);
+        Check(!sample(7,true,true),"disable preference without delay");
+    }
     static void ComparePixels(){
         // Independent oracle on a small translated screen. Every visible pixel
         // must belong to exactly one remainder, even when frames overlap.
@@ -103,6 +123,18 @@ class CoverageTest {
     }
     static void Main(){
         var a=new Rectangle(-7680,-72,7680,2088);
+        var active=Bind<Func<Rectangle,Rectangle,int,string,bool>>("ApplicationIntersects");
+        var small=new Rectangle(-100,-10,90,40);
+        foreach(int style in new[]{0,0x80000,0x200000})
+            Check(active(a,small,style,"App"),"active application, including composited windows");
+        Check(active(a,new Rectangle(-12,0,100,80),0,"App"),"straddles monitors");
+        Check(!active(a,new Rectangle(0,0,100,80),0,"App"),"touching edge on other screen");
+        Check(!active(a,new Rectangle(-12,0,0,80),0,"App"),"empty frame");
+        foreach(int style in new[]{0x20,0x08000000,0x80})
+            Check(!active(a,small,style,"App"),"ignore passive overlays");
+        foreach(string name in new[]{"Progman","WorkerW","Shell_TrayWnd","Shell_SecondaryTrayWnd",
+                                     "SHELLDLL_DefView","#32768","tooltips_class32",""})
+            Check(!active(a,small,0,name),"ignore shell, menu and tooltip: "+name);
         var left=new Rectangle(-7680,-72,3840,2088);
         var right=new Rectangle(-3840,-72,3840,2088);
         Check(Covered(a,left,right) && Covered(a,right,left),"32:9 snapped halves");
@@ -124,7 +156,8 @@ class CoverageTest {
         Check(!Shape(1,box,a.Size) && !Shape(3,box,a.Size) && !Shape(2,left,a.Size),"empty, irregular or partial region");
         CheckExposure(a);
         CheckPacing();
+        CheckWindowTransitions();
         ComparePixels();
-        Console.WriteLine("PASS coverage: windows, 95% throttle, desktop/preview pacing, WARP budget and 4000 randomized subtractions");
+        Console.WriteLine("PASS coverage: window presence, shell exclusions, windows, 95% throttle, desktop/preview pacing, WARP budget and 4000 randomized subtractions");
     }
 }

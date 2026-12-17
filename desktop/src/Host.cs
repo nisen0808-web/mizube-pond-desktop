@@ -436,6 +436,29 @@ public static partial class Host
         readonly RendererChange replacement=new RendererChange();
         DesktopPower power;
         LoadGuard guard;
+        // The saver runs on its own desktop. Give it sole use of the texture set.
+        SaverLease desktopLease;
+        double leasePoll;
+        bool yielding;
+        bool YieldToSaver(double now){
+            if(desktopLease==null)return false;
+            if(now>=leasePoll){
+                leasePoll=now+.25;
+                if(desktopLease.SaverPresent()){
+                    if(!yielding){
+                        Suspend(true);
+                        Release();
+                        desktopLease.LeaveDrawing();
+                        yielding=true;
+                    }
+                }else if(yielding && desktopLease.TryDrawing()){
+                    yielding=false;
+                    poll=retry=0;
+                    dirty=true;
+                }
+            }
+            return yielding;
+        }
         PerformanceLog recording;
         double samplePoll;
         void SamplePerformance(double now){
@@ -444,8 +467,8 @@ public static partial class Host
                 if(tray!=null)tray.ShowBalloonTip(4000,Title,"未能写入性能记录，已停止采样。",ToolTipIcon.Warning);
                 return;
             }
-            string state=power!=null && power.Hidden?"sleep":paused?"paused":
-                         renderer==null || layer==null?"loading":covered?"covered":
+            string state=yielding?"saver":power!=null && power.Hidden?"sleep":paused?"paused":
+                         renderer==null || layer==null?"loading":covered?"covered":windowPaused?"window":
                          renderer.Occluded?"occluded":mostlyCovered?"sliver":guard.Limit(now)>0?"throttled":"visible";
             string mode=renderer==null?"none":renderer.Software?"warp":
                         renderer.BackgroundGpu?"hardware-low":"hardware";
@@ -460,6 +483,9 @@ public static partial class Host
         string target,preferred;
         double nextProbe,powerPoll;
         bool covered,mostlyCovered,started;
+        bool pauseOnWindow=true,windowPaused,needsStill;
+        double windowPoll,resumeAfter;
+        Rectangle workArea;
         int hz=60,cap=120,width,height,tries;
         bool evenCadence=true,adaptive,secondary;
         double refresh=60,scheduledPeriod,priorWake;
@@ -491,6 +517,7 @@ public static partial class Host
         }
         public void Seek(double t) {
             FreezeAt(clock.Now);position=Math.Floor(position/300)*300+(t%300+300)%300;dirty=true;
+            if(!preview)needsStill=true;
         }
         public void SeekScene(double t,bool relative=false) {
             FreezeAt(clock.Now);
@@ -517,6 +544,7 @@ public static partial class Host
             var choice=new DesktopPreferences{Cap=cap,Monitor=preferred,Panorama=Renderer.Panorama};
             choice.EfficientGraphics=Renderer.EfficientGraphics;choice.LowMemory=Renderer.UseBc7;
             choice.EvenCadence=evenCadence;choice.Adaptive=adaptive;
+            choice.PauseOnWindow=pauseOnWindow;
             if(!choice.Save(DesktopPreferences.DefaultPath) && tray!=null)
                 tray.ShowBalloonTip(4000,Title,"本次更改已生效，未能保存到下次启动。",ToolTipIcon.Warning);
         }
@@ -526,6 +554,12 @@ public static partial class Host
             menu.Items.Add(logo);menu.Items.Add(new ToolStripSeparator());
             pause=new ToolStripMenuItem("暂停",null,delegate{Toggle();});
             menu.Items.Add(pause);
+            var windowItem=new ToolStripMenuItem("本屏有应用窗口时暂停",null,delegate{
+                pauseOnWindow=!pauseOnWindow;
+                poll=windowPoll=0;
+                Remember();
+            });
+            menu.Items.Add(windowItem);
             var trains=new ToolStripMenuItem("切换列车");
             for(int i=0;i<4;i++){
                 int n=i;
@@ -601,9 +635,11 @@ public static partial class Host
 #endif
                 for(int i=0;i<Rates.Length;i++)rateItems[i].Checked=cap==Rates[i];
                 even.Checked=evenCadence;quiet.Checked=adaptive;
+                windowItem.Checked=pauseOnWindow;
                 int divisor;
                 double planned=1/FramePeriod(clock.Now,out divisor);
-                targetRate.Text=paused||suspended?"当前已暂停":
+                targetRate.Text=paused?"已手动暂停":covered?"桌面已被遮挡，自动暂停":
+                    windowPaused?"本屏有应用窗口，自动暂停":suspended?"当前已暂停":
                     String.Format(mostlyCovered?"大部分画面被遮挡，最高 {0:0.##} 帧/秒":
                         guard.Limit(clock.Now)>0?"暂时降负载，最高 {0:0.##} 帧/秒":"当前目标 {0:0.##} 帧/秒",planned);
                 frameRate.Text=renderer!=null&&renderer.Software?"帧率上限（软件渲染，最高 30 帧）":"帧率上限（当前屏幕 "+hz+" Hz）";
@@ -656,6 +692,7 @@ public static partial class Host
             if(renderer==null)renderer=new Renderer(hwnd,w,h);
             replacement.Invalidate(clock.Now,renderer.MatchesSettings);
             width=w;height=h;dirty=true;next=0;
+            needsStill=!preview;
         }
         void BeginDesk() {
             var prog=FindWindow("Progman",null);
@@ -699,7 +736,7 @@ public static partial class Host
         }
         void Survey() {
             // A paused surface has no Present calls to report a device reset.
-            if(paused && renderer!=null && !renderer.DeviceHealthy)
+            if((paused || suspended) && renderer!=null && !renderer.DeviceHealthy)
                 throw new InvalidOperationException("暂停期间显卡设备已重置。");
             if(preview) {
                 covered=win.WindowState==FormWindowState.Minimized;
@@ -718,12 +755,29 @@ public static partial class Host
                 if(target!=s.DeviceName || !layer.Aligned(s.Bounds)) {
                     target=s.DeviceName;
                     layer.Place(s.Bounds,true);
-                    dirty=true;
+                    dirty=needsStill=true;
                 }
-                covered=Covered(layer.desk.iconRoot,s.WorkingArea,out mostlyCovered);
+                workArea=s.WorkingArea;
                 if(clock.Now-attachedAt>10)tries=0;
             }
             renderer.SetOutput(secondary?target:null);
+        }
+        bool HoldForWindows(double now,bool active,bool menuOpen){
+            // During window replacement one enumeration may briefly see
+            // no applications. Confirm that the desktop stays clear.
+            if(!pauseOnWindow || active || !windowPaused || menuOpen){
+                resumeAfter=0;
+                return pauseOnWindow && (active || (windowPaused && menuOpen));
+            }
+            if(resumeAfter==0)resumeAfter=now+.18;
+            return now<resumeAfter;
+        }
+        void SurveyWindows(double now,bool surveyed){
+            if(preview || (!surveyed && now<windowPoll))return;
+            windowPoll=now+(pauseOnWindow?.25:.8);
+            bool any;
+            covered=InspectWindows(layer.desk.iconRoot,workArea,pauseOnWindow,out mostlyCovered,out any);
+            windowPaused=HoldForWindows(now,any,menu!=null && menu.Visible);
         }
         double FramePeriod(double now,out int sync){
             int limit=DesktopPower.EffectiveCap(cap,power==null?0:power.Limit);
@@ -748,8 +802,9 @@ public static partial class Host
             if(!preview) {
                 if(stop.WaitOne(0)){End();return;}
                 if(recording!=null && now>=samplePoll){SamplePerformance(now);samplePoll=now+1;}
-                if(activate.WaitOne(0))ShowMenu();
+                if(activate.WaitOne(0) && !yielding)ShowMenu();
             }
+            if(YieldToSaver(now)){clock.Wait(.10);return;}
             if(power!=null) {
                 if(power.Changed || now>=powerPoll){
                     if(power.Changed)poll=0;
@@ -768,8 +823,12 @@ public static partial class Host
                 Load(win.surface.Handle,Math.Max(1,win.surface.Width),Math.Max(1,win.surface.Height));
                 attachedAt=clock.Now;poll=0;now=clock.Now;
             }
-            if(now>=poll){Survey();poll=clock.Now+.8;}
-            if(covered){Suspend(true);clock.Wait(.10);return;}
+            bool surveyed=now>=poll;
+            if(surveyed){Survey();poll=clock.Now+.8;}
+            SurveyWindows(now,surveyed);
+            if(covered || (windowPaused && !needsStill)){
+                Suspend(true);clock.Wait(.10);return;
+            }
             // Hidden QA surfaces call Step without Start. Real windows get the
             // notification listener at Start, which also enables idle probing.
             if(power!=null && renderer.Occluded){
@@ -777,13 +836,21 @@ public static partial class Host
                 if(now<nextProbe){clock.Wait(Math.Min(.10,nextProbe-now));return;}
                 if(!renderer.ProbeVisibility()){nextProbe=clock.Now+.25;clock.Wait(.10);return;}
             }
-            Suspend(false);
-            if(paused&&!dirty){clock.Wait(.10);return;}
+            Suspend(windowPaused);
+            if(paused&&!dirty&&!needsStill){clock.Wait(.10);return;}
             var size=preview?win.surface.ClientSize:layer.bounds.Size;
             if(size.Width<1 || size.Height<1){clock.Wait(.05);return;}
             if(size.Width!=width || size.Height!=height) {
                 renderer.Resize(size.Width,size.Height);
                 width=size.Width;height=size.Height; dirty=true;
+            }
+            // At login, after the saver or after reattachment there may be
+            // no last frame. Fill only the new surface once with frozen time.
+            if(windowPaused){
+                renderer.Draw(position,skyPosition,false);
+                if(!renderer.Occluded || power==null)needsStill=false;
+                else nextProbe=clock.Now+.25;
+                clock.Wait(.10);return;
             }
             int sync;
             double period=FramePeriod(clock.Now,out sync);
@@ -803,6 +870,7 @@ public static partial class Host
             if(preview)win.ShowTime(sample%300,paused);
             dirty=false;next+=period;
             renderer.PlanWait(next-clock.Now,refresh);
+            double drawStart=clock.Now;
             Renderer fresh=paused || ending ? null : replacement.TryFrame(renderer,now,
                 preview?win.surface.Handle:layer.Handle,width,height,sample,skyPosition+dt);
             // Attaching a replacement HWND can pump a synchronous suspend.
@@ -813,12 +881,14 @@ public static partial class Host
                 var old=renderer;renderer=fresh;old.Dispose();
                 dirty=true;
             }
+            if(!renderer.Occluded)needsStill=false;
             if(recording!=null && !renderer.Occluded)recording.Frame(clock.Now);
             if(!dirty && !paused && !renderer.Occluded) {
                 bool waited=secondary?renderer.OutputSynced:renderer.CompositorSynced;
                 double wake=clock.Now;
                 if(!renderer.Software)guard.Submitted(wake,period);
                 next=AlignDeadline(next,period,wake,evenCadence,secondary,waited,renderer.CompositorWait,priorWake);
+                if(renderer.Software)next=LoadGuard.SoftwareDeadline(next,drawStart,wake);
                 priorWake=evenCadence && !secondary && waited && renderer.CompositorWait>=.03*period ? wake:0;
             }else priorWake=0;
             if(power!=null && renderer.Occluded){Suspend(true);nextProbe=clock.Now+.25;}
@@ -843,17 +913,21 @@ public static partial class Host
             cap=prefs.Cap;evenCadence=prefs.EvenCadence;
             if(preview)return;
             adaptive=prefs.Adaptive;preferred=prefs.Monitor;
+            pauseOnWindow=prefs.PauseOnWindow;
             Renderer.Panorama=prefs.Panorama;
             Renderer.EfficientGraphics|=prefs.EfficientGraphics;
             Renderer.UseBc7|=prefs.LowMemory;
         }
         public int Start() {
             ApplyPreferences(DesktopPreferences.Load(DesktopPreferences.DefaultPath));
+            desktopLease=new SaverLease(Key);
+            yielding=!desktopLease.TryDrawing();
+            if(yielding)Suspend(true);
             power=new DesktopPower();
             power.OnSuspend=delegate { Suspend(true); };
             if(preview) {
                 win=new Player(this); win.Show(); win.PerformLayout();
-                Load(win.surface.Handle,Math.Max(1,win.surface.Width),Math.Max(1,win.surface.Height));
+                if(!yielding)Load(win.surface.Handle,Math.Max(1,win.surface.Width),Math.Max(1,win.surface.Height));
                 Seek(5.0);
             }else{
                 // Yield CPU time to interactive applications during WARP or texture loads.
@@ -872,6 +946,7 @@ public static partial class Host
             if(tray!=null){tray.Visible=false;tray.Dispose();}
             if(menu!=null)menu.Dispose();
             Release();
+            if(desktopLease!=null)desktopLease.Dispose();
             if(win!=null)win.Dispose();
             app.Dispose();clock.Dispose();
         }

@@ -125,9 +125,12 @@ jobs:
           if exe[:2] != b"MZ" or exe[offset:offset + 6] != b"PE\0\0\x64\x86":
               raise RuntimeError("Expected an AMD64 Windows executable")
           digest = hashlib.sha256(exe).hexdigest()
+          if (root / "Mizube.scr").read_bytes() != exe:
+              raise RuntimeError("The screen saver must come from this build")
           items = {
               "Mizube.exe": exe,
-              "SHA256SUMS.txt": (digest + "  Mizube.exe\r\n").encode("ascii"),
+              "Mizube.scr": exe,
+              "SHA256SUMS.txt": (digest + "  Mizube.exe\r\n" + digest + "  Mizube.scr\r\n").encode("ascii"),
               "使用说明.txt": (root / "使用说明.txt").read_bytes(),
           }
           for name in ("Preview.cmd", "Preview-Efficient.cmd", "Preview-LowMemory.cmd", "Restore.cmd", "EnableStartup.cmd", "DisableStartup.cmd"):
@@ -217,7 +220,7 @@ jobs:
           jq -e --arg tag "refs/tags/$tag" 'all(.[]; .ref != $tag)' <<<"$refs"
           gh release create "$tag" --target "$GITHUB_SHA" --prerelease --draft \
             --title "水边的电车 · $RC_TITLE" \
-            --notes 'Windows 10 / 11 x64 候选版。减少窗口遮挡时的渲染负载，限制高分辨率软件渲染，持续掉帧时临时降帧。可选本机性能记录默认关闭。画质和素材沿用 RC5。解压至新目录，先运行 Preview.cmd。首次应用到桌面默认开启登录自启，回退前在新版关闭。EXE 未做 Windows 代码签名，两个 ZIP 和 SHA256SUMS 带 GitHub 构建来源证明。'
+            --notes 'Windows 10 / 11 x64 候选版。本屏有普通应用窗口时默认暂停桌面动画，切换焦点仍保持暂停，可在托盘关闭。新增同画面的原生屏幕保护程序 Mizube.scr，桌面和屏保协调释放显存。调整持续掉帧和软件渲染时的降载策略。解压至新目录后先运行 Preview.cmd。屏保请单独右键安装并选择等待时间，建议 10 分钟。首次应用到桌面默认开启登录自启，回退前在新版关闭。EXE 和 SCR 未做 Windows 代码签名，两个 ZIP 和 SHA256SUMS 带 GitHub 构建来源证明。'
           gh release upload "$tag" "${files[@]}"
           draft=$(gh api "repos/$GH_REPO/releases" | jq -e --arg tag "$tag" '.[] | select(.tag_name == $tag and .draft and .prerelease)')
           test "$(jq '.assets | length' <<<"$draft")" = 3
