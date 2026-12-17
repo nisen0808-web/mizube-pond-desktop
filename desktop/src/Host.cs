@@ -952,6 +952,11 @@ public static partial class Host
                 if(power.Hidden){Suspend(true);Hold(now,.25);return;}
             }
             if(!preview && layer==null) {
+                // No animation deadline while waiting for the first uncovered
+                // desktop. The message queue can still wake us immediately.
+                if(now<retry && covered && renderer==null && !replacement.Busy){
+                    clock.Rest(Math.Min(.25,retry-now));return;
+                }
                 if(now<retry || replacement.Busy){clock.Wait(.10);return;}
                 BeginDesk(); poll=0;
                 if(layer==null)return;

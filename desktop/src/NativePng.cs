@@ -5,7 +5,7 @@ using System.Runtime.InteropServices;
 using IP=System.IntPtr;
 
 public sealed unsafe partial class Renderer {
-    // Read only embedded PNGs selected by TileScene.Plan. One output buffer
+    // Read only embedded scene PNGs. One output buffer
     // per slot; COM objects and the source stream stay on the decode thread.
     static class NativePng {
         [DllImport("ole32.dll")] static extern int CoInitializeEx(IP unused,uint mode);

@@ -26,7 +26,6 @@ public sealed unsafe partial class Renderer {
         readonly List<string> files;
         IP d2,c2,placeholder,storage;
         int tiles,loaded;
-        long initialUploads;
         // Bound the sum of raw BGRA image sizes, including decoded images
         // waiting on the owner thread. This excludes driver and codec scratch.
         const long PixelBudget=140L*1024*1024;
@@ -136,22 +135,13 @@ public sealed unsafe partial class Renderer {
                 try{owner.textures.Add(data.id,view);}
                 catch{Drop(ref view);throw;}
             }
-            owner.update(owner.context,item.texture,0,Nil,(void*)data.data.Scan0,(uint)data.data.Stride,0);
+            owner.UploadPixels(item.texture,data.data);
             if(item.levels!=1)owner.makeMips(owner.context,owner.textures[data.id]);
-            // Issue pending copies periodically so large startup transfers don't
-            // accumulate in the immediate context. No fence or GPU wait.
-            if(initial){
-                initialUploads+=4L*item.w*item.h;
-                if(initialUploads>=160L*1024*1024){
-                    Method<Reset>(owner.context,111)(owner.context);
-                    initialUploads=0;
-                }
-            }
         }
         // Only PNG decode runs off-thread. Never touch D3D from a worker.
         static Decoded Decode(string file){
             var d=new Decoded();
-            try{d.ReadTile(Assembly.GetExecutingAssembly(),file);return d;}
+            try{d.ReadImage(Assembly.GetExecutingAssembly(),file,false);return d;}
             catch{d.Dispose();throw;}
         }
         void Cancel(){
@@ -184,7 +174,7 @@ public sealed unsafe partial class Renderer {
         // Only CPU decoding runs on workers. A cancelled constructor must not
         // leave bitmap locks behind for the next renderer or the fallback.
         internal void LoadFirst(Action<Decoded,bool> submit,Func<bool> cancelled){
-            ResetQueue();initialUploads=0;
+            ResetQueue();
             try{
                 CheckCancel(cancelled);
                 Schedule(InitialBudget);

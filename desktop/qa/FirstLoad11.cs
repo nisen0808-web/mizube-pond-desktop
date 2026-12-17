@@ -10,6 +10,7 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
+using IP=System.IntPtr;
 
 public sealed unsafe partial class Renderer {
     static readonly Assembly Images=typeof(Renderer).Assembly;
@@ -58,18 +59,53 @@ public sealed unsafe partial class Renderer {
         foreach(var id in new[]{"railpivot","matte"}){
             var source=new RetrySource();
             using(var d=new Decoded()){
-                d.ReadTile(source,id+".png");
+                d.ReadImage(source,id+".png",false);
                 Require11(source.Opens==2 && (IntPtr)Field(d,"transfer")==IntPtr.Zero &&
                     PixelHash(d)==Reference[id],"fallback differs "+id);
             }
         }
         var image=new Decoded();
         try{
-            image.ReadTile(Images,"railpivot.png");
+            image.ReadImage(Images,"railpivot.png",false);
             Require11(PixelHash(image)==Reference[image.id],"STA decode differs");
         }finally{image.Dispose();}
         Require11((IntPtr)Field(image,"transfer")==IntPtr.Zero,"stale owner after disposal");
         Console.WriteLine("PASS offset rejection, RGB and RGBA fallback, STA decode and ownership release");
+    }
+    // Observe exactly what D3D receives, including source offsets, partial
+    // last bands, a padded row and a negative GDI+ stride. No GPU required.
+    static void RowChecks(){
+        int queued=0,expected=0,copies=0,flushes=0;
+        foreach(var test in new[]{new[]{7680,2160,30720},new[]{17,1,72},new[]{201,3,-812},
+                                 new[]{512,256,2048},new[]{513,256,2064},new[]{1,1,4}}){
+            int w=test[0],h=test[1],stride=test[2],next=0;
+            IP first=Marshal.AllocHGlobal(Math.Abs(stride)*h);
+            try{
+                var image=new System.Drawing.Imaging.BitmapData{Width=w,Height=h,Stride=stride,
+                    Scan0=stride<0?IP.Add(first,(1-h)*stride):first};
+                Update copy=delegate(IP ctx,IP dst,int level,IP bounds,void* src,uint pitch,uint depth){
+                    int* b=(int*)bounds;
+                    int bottom=b==null?h:b[4];
+                    Require11(ctx==(IP)1 && dst==(IP)2 && level==0 && depth==0,"copy target");
+                    Require11(b==null?next==0:b[0]==0 && b[1]==next && b[2]==0 &&
+                        b[3]==w && b[5]==1,"destination offset");
+                    Require11((IP)src==IP.Add(image.Scan0,next*stride) &&
+                        pitch==(stride<0?w*4:stride),"source offset or pitch");
+                    Require11(bottom>next && bottom<=h && (bottom-next)*pitch<=BandBytes &&
+                        (stride>0 || bottom-next==1),"band overrun");
+                    expected+=(bottom-next)*w*4;
+                    Require11(expected<BatchBytes+BandBytes,"missing flush");
+                    next=bottom;copies++;
+                };
+                UploadRows((IP)1,(IP)2,image,copy,ctx=>{
+                    Require11(ctx==(IP)1 && expected>=BatchBytes,"wrong flush");
+                    expected=0;flushes++;
+                },ref queued);
+                Require11(next==h && expected==queued && queued<BatchBytes,"incomplete texture");
+            }finally{Marshal.FreeHGlobal(first);}
+        }
+        Require11(flushes!=0,"missing batches");
+        Console.WriteLine("PASS 6 upload layouts, {0} copies, {1} batch flushes",copies,flushes);
     }
     // Same batch size and decode method as RC10 original-mode startup.
     static long Batches(bool hash,out long peak,Action<Decoded,bool> upload=null){
@@ -233,6 +269,7 @@ public sealed unsafe partial class Renderer {
             Require11(Pngs.Count==60 && !Pngs.Contains("gsky.png"),"resource list");
             long oldPeak,newPeak;
             Batches(true,out oldPeak);
+            RowChecks();
             DecoderChecks();
             using(var q=new TileScene(null,Pngs)){
                 Require11(q.Plan(null),"plan");

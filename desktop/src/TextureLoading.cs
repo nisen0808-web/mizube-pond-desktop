@@ -29,8 +29,10 @@ public sealed unsafe partial class Renderer {
         // transfer is owned by this slot until upload or cancellation. No
         // WIC object crosses from the decoder to the rendering thread.
         IP transfer;
-        public void ReadTile(Assembly a,string file){
+        public void ReadImage(Assembly a,string file,bool pack){
             id=file.Substring(0,file.Length-4);
+            // Only these sheets need the full bitmap for per-cell alpha checks.
+            if(pack && plans.ContainsKey(id)){Read(a,file,true);return;}
             using(var source=a.GetManifestResourceStream(file)){
                 if(source==null)throw new InvalidDataException(file);
                 if(NativePng.TryRead(source as UnmanagedMemoryStream,out data)){
@@ -68,7 +70,7 @@ public sealed unsafe partial class Renderer {
             try{
                 Parallel.For(0,batch.Length,delegate(int index){
                     var d=batch[index]=new Decoded();
-                    d.Read(assembly,names[start+index],efficient);
+                    d.ReadImage(assembly,names[start+index],efficient);
                 });
                 foreach(var d in batch){
                     if(cancelled!=null && cancelled())throw new OperationCanceledException();
@@ -78,12 +80,40 @@ public sealed unsafe partial class Renderer {
             }finally{foreach(var d in batch)if(d!=null)d.Dispose();}
         }
     }
+    // The immediate context may stage an entire UpdateSubresource. Keep the
+    // size of each copy small, also on wake. Flush issues work asynchronously;
+    // it does not impose a limit on driver allocations or wait for completion.
+    const int BandBytes=512*1024, BatchBytes=2*1024*1024;
+    int queuedBytes;
+    Reset flushCopies;
+    void UploadPixels(IP texture,BitmapData data){
+        if(flushCopies==null)flushCopies=Method<Reset>(context,111);
+        UploadRows(context,texture,data,update,flushCopies,ref queuedBytes);
+    }
+    static void UploadRows(IP ctx,IP texture,BitmapData data,Update write,Reset flush,ref int queued){
+        int w=data.Width,h=data.Height,stride=data.Stride;
+        if(w<1 || h<1 || w>16384 || h>16384 || data.Scan0==Nil ||
+           stride==int.MinValue || Math.Abs(stride)<w*4)throw new InvalidDataException("Invalid BGRA layout.");
+        // D3D takes an unsigned source pitch. Send bottom-up inputs one row
+        // at a time in logical order. All shipped PNGs have positive stride.
+        int pitch=stride>0?stride:w*4;
+        int rows=stride>0?Math.Max(1,BandBytes/pitch):1;
+        int* box=stackalloc int[6]; // D3D11_BOX, right/bottom/back exclusive
+        box[0]=box[2]=0;box[3]=w;box[5]=1;
+        for(int y=0;y<h;y+=rows){
+            box[1]=y;box[4]=Math.Min(h,y+rows);
+            byte* src=(byte*)data.Scan0+(long)y*stride;
+            write(ctx,texture,0,rows>=h?Nil:(IP)box,src,(uint)pitch,0);
+            queued+=(box[4]-y)*w*4;
+            if(queued>=BatchBytes){flush(ctx);queued=0;}
+        }
+    }
     IP Upload(BitmapData data){
         Tex t=new Tex{w=data.Width,h=data.Height,levels=0,array=1,fmt=87,samples=1,bind=40,misc=1};
         IP image=Nil,view=Nil;
         try{
             Check(Method<Create>(device,5)(device,&t,null,out image),"Texture "+t.w+"x"+t.h);
-            update(context,image,0,Nil,(void*)data.Scan0,(uint)data.Stride,0);
+            UploadPixels(image,data);
             Check(Method<NewView>(device,7)(device,image,Nil,out view),"Texture resource");
             makeMips(context,view);
             return view;
