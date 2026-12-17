@@ -498,7 +498,8 @@ public static partial class Host
                 int current;
                 using(var p=Process.GetCurrentProcess())current=p.HandleCount;
                 if(firstParkHandles==0)firstParkHandles=current;
-                if(current-firstParkHandles>=128)replacement.PreferTiles=true;
+                // Reuse texture objects on the first wake, before per-texture handles accumulate.
+                replacement.PreferTiles=true;
                 if(current-firstParkHandles>=720)keepWarm=true;
             }catch(Win32Exception){keepWarm=true;}
             catch(InvalidOperationException){keepWarm=true;}
@@ -729,7 +730,8 @@ public static partial class Host
                 try{renderer.AttachWindow(hwnd,w,h);}
                 catch(InvalidOperationException){renderer.Dispose();renderer=null;}
             }
-            if(renderer==null)renderer=new Renderer(hwnd,w,h);
+            // Only the desktop uses long-pause pooling. A preview keeps the ordinary path.
+            if(renderer==null)renderer=new Renderer(hwnd,w,h,false,null,!preview);
             replacement.Invalidate(clock.Now,renderer.MatchesSettings);
             width=w;height=h;dirty=true;next=0;
             needsStill=!preview;
@@ -791,7 +793,7 @@ public static partial class Host
             waking=true;
             var size=layer.bounds.Size;
             if(renderer.Pooled && renderer.MatchesSettings){
-                if(!renderer.Refill()){clock.Wait(.006);return;}
+                if(!renderer.Refill()){clock.Wait(.002);return;}
                 renderer.Resize(size.Width,size.Height);
                 renderer.SetOutput(secondary?target:null);
                 if(!waking){

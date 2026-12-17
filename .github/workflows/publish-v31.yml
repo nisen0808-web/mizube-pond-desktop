@@ -220,7 +220,7 @@ jobs:
           jq -e --arg tag "refs/tags/$tag" 'all(.[]; .ref != $tag)' <<<"$refs"
           gh release create "$tag" --target "$GITHUB_SHA" --prerelease --draft \
             --title "水边的电车 · $RC_TITLE" \
-            --notes 'Windows 10 / 11 x64 候选版。本屏有普通窗口时默认暂停。RC9 在连续暂停约 30 秒后释放场景显存。多次暂停出现句柄增长时，兼容的原画模式会尝试分块复用纹理。修复反复打断恢复时未触发保护的问题。若检测到系统句柄明显累积，后续暂停保留纹理。全屏屏保仍独立接管，默认画质和帧率不变。解压至新目录后先运行 Preview.cmd。屏保请单独右键安装并选择等待时间，建议 10 分钟。首次应用到桌面默认开启登录自启，回退前在新版关闭。EXE 和 SCR 未做 Windows 代码签名，两个 ZIP 和 SHA256SUMS 带 GitHub 构建来源证明。'
+            --notes 'Windows 10 / 11 x64 候选版。本屏有普通窗口时默认暂停。RC10 在兼容显卡的原画桌面上从启动时复用纹理，连续暂停约 30 秒后释放场景显存。恢复时并行解码、按完成顺序上传，所有纹理就绪后继续播放。首次播放会多占少量显存。若检测到系统句柄明显累积，后续暂停保留纹理。全屏屏保仍独立接管，默认画质和帧率不变。解压至新目录后先运行 Preview.cmd。屏保请单独右键安装并选择等待时间，建议 10 分钟。首次应用到桌面默认开启登录自启，回退前在新版关闭。EXE 和 SCR 未做 Windows 代码签名，两个 ZIP 和 SHA256SUMS 带 GitHub 构建来源证明。'
           gh release upload "$tag" "${files[@]}"
           draft=$(gh api "repos/$GH_REPO/releases" | jq -e --arg tag "$tag" '.[] | select(.tag_name == $tag and .draft and .prerelease)')
           test "$(jq '.assets | length' <<<"$draft")" = 3

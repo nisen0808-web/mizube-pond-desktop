@@ -6,7 +6,7 @@ using System.Threading.Tasks;
 using IP=System.IntPtr;
 using Marshal=System.Runtime.InteropServices.Marshal;
 
-// On adapters that accumulate handles per texture, keep the texture objects
+// On compatible adapters, keep the texture objects from the first desktop frame
 // and retire one backing pool per long pause. This is never needed by the
 // preview, the saver, WARP or the two optional image processing modes.
 public sealed unsafe partial class Renderer {
@@ -26,7 +26,15 @@ public sealed unsafe partial class Renderer {
         readonly List<string> files;
         IP d2,c2,placeholder,storage;
         int tiles,loaded;
-        Task<Decoded[]> decoding;
+        // Bound the sum of raw BGRA image sizes, including decoded images
+        // waiting on the owner thread. This excludes driver and codec scratch.
+        const long PixelBudget=152L*1024*1024;
+        sealed class Slot { public string file; public long bytes,cost; public Task<Decoded> task; }
+        readonly List<Slot> order=new List<Slot>();
+        readonly List<Slot> active=new List<Slot>();
+        readonly int parallelism=Math.Min(4,Environment.ProcessorCount);
+        long reserved;
+        readonly List<Slot> pending=new List<Slot>();
         Task draining;
         Remap map;
         Barrier barrier;
@@ -57,17 +65,26 @@ public sealed unsafe partial class Renderer {
             foreach(string file in files){
                 if(cancelled!=null && cancelled())throw new OperationCanceledException();
                 byte[] h;
-                using(var input=new BinaryReader(assembly.GetManifestResourceStream(file)))h=input.ReadBytes(24);
+                long encoded;
+                using(var input=new BinaryReader(assembly.GetManifestResourceStream(file))){
+                    encoded=input.BaseStream.Length;
+                    h=input.ReadBytes(24);
+                }
                 if(h.Length!=24)return false;
                 var item=new Image{w=Dimension(h,16),h=Dimension(h,20),offset=tiles};
                 string id=file.Substring(0,file.Length-4);
                 images.Add(id,item);
+                long bytes=4L*item.w*item.h;
+                if(bytes>PixelBudget)return false;
+                order.Add(new Slot{file=file,bytes=bytes,cost=bytes+6*encoded});
                 Tex desc=new Tex{w=item.w,h=item.h,array=1,fmt=87,samples=1,bind=40,misc=TiledFlag|1};
                 Check(Method<Create>(owner.device,5)(owner.device,&desc,null,out item.texture),"Create tiled texture");
                 layout(d2,item.texture,out item.count,Nil,Nil,Nil,0,Nil);
                 if(item.count<1 || item.count>32767-tiles)return false;
                 tiles+=item.count;
             }
+            // Start expensive PNGs early. Do not change draw order or texture IDs.
+            order.Sort((a,b)=>b.cost.CompareTo(a.cost));
             Pool(1,out placeholder);
             Allocate();
             return true;
@@ -83,7 +100,8 @@ public sealed unsafe partial class Renderer {
         void Allocate(){
             Pool(tiles,out storage);
             MapAll(storage,false);
-            loaded=0;
+            loaded=0;reserved=0;
+            pending.Clear();pending.AddRange(order);
         }
         internal void Upload(Decoded data,bool initial){
             var item=images[data.id];
@@ -98,50 +116,62 @@ public sealed unsafe partial class Renderer {
             owner.makeMips(owner.context,owner.textures[data.id]);
             ++loaded;
         }
-        static void Free(Decoded[] batch){
-            foreach(var d in batch)if(d!=null)d.Dispose();
-        }
-        // Workers only decode embedded PNGs. They never touch D3D, the HWND
-        // or the presentation clock. An abandoned batch owns its own cleanup.
-        static Decoded[] Decode(List<string> names,int start){
-            int n=Math.Min(Math.Min(3,Environment.ProcessorCount),names.Count-start);
-            var batch=new Decoded[n];
-            try{
-                Parallel.For(0,n,delegate(int i){
-                    var d=batch[i]=new Decoded();
-                    d.Read(Assembly.GetExecutingAssembly(),names[start+i],false);
-                });
-                return batch;
-            }catch{Free(batch);throw;}
+        // Only PNG decode runs off-thread. Never touch D3D from a worker.
+        static Decoded Decode(string file){
+            var d=new Decoded();
+            try{d.Read(Assembly.GetExecutingAssembly(),file,false);return d;}
+            catch{d.Dispose();throw;}
         }
         void Cancel(){
-            var task=decoding;decoding=null;
-            if(task!=null)draining=task.ContinueWith(t=>{
-                if(t.Status==TaskStatus.RanToCompletion)Free(t.Result);
-                else if(t.IsFaulted)GC.KeepAlive(t.Exception);
-            },TaskScheduler.Default);
+            if(active.Count==0)return;
+            var done=new List<Task>();
+            foreach(var slot in active){
+                done.Add(slot.task.ContinueWith(t=>{
+                    if(t.Status==TaskStatus.RanToCompletion)t.Result.Dispose();
+                    else if(t.IsFaulted)GC.KeepAlive(t.Exception);
+                },TaskScheduler.Default));
+                slot.task=null;
+            }
+            active.Clear();reserved=0;
+            draining=Task.WhenAll(done);
+        }
+        void Schedule(){
+            while(active.Count<parallelism && pending.Count!=0){
+                int at=0;
+                while(at<pending.Count && reserved+pending[at].bytes>PixelBudget)at++;
+                if(at==pending.Count)return;
+                var slot=pending[at];
+                pending.RemoveAt(at);
+                string name=slot.file;
+                slot.task=Task.Run(()=>Decode(name));
+                active.Add(slot);
+                reserved+=slot.bytes;
+            }
         }
         internal bool Fill(){
-            // Never stack another group of full-size bitmaps on a cancelled
-            // batch that has not yet released its locks and streams.
             if(draining!=null){
                 if(!draining.IsCompleted)return false;
                 draining.GetAwaiter().GetResult();
                 draining=null;
             }
             if(storage==Nil)Allocate();
-            if(decoding!=null){
-                if(!decoding.IsCompleted)return false;
-                var task=decoding;decoding=null;
-                var batch=task.GetAwaiter().GetResult();
-                try{foreach(var data in batch)Upload(data,false);}
-                finally{Free(batch);}
+            var start=System.Diagnostics.Stopwatch.GetTimestamp();
+            Schedule();
+            while(loaded<files.Count){
+                int i=0;
+                while(i<active.Count && !active[i].task.IsCompleted)i++;
+                if(i==active.Count)return false;
+                var slot=active[i];
+                active.RemoveAt(i);
+                var task=slot.task;slot.task=null;
+                using(var data=task.GetAwaiter().GetResult())Upload(data,false);
+                reserved-=slot.bytes;
+                Schedule();
+                // Yield to visibility and saver checks between uploads.
+                if(loaded<files.Count && System.Diagnostics.Stopwatch.GetTimestamp()-start>=
+                    System.Diagnostics.Stopwatch.Frequency/125)return false;
             }
-            if(loaded==files.Count)return true;
-            int at=loaded;
-            var names=files;
-            decoding=Task.Run(()=>Decode(names,at));
-            return false;
+            return true;
         }
         internal void Park(){
             Cancel();
@@ -168,9 +198,9 @@ public sealed unsafe partial class Renderer {
     internal bool Pooled {get{return tiles!=null;}}
     internal bool PoolLoading {get{return tiles!=null && tiles.Restoring && Parked;}}
     static bool PoolFailure(Exception e){
-        // Parallel.For wraps decoding errors. Preserve explicit cancellation
+        // Await each decode directly. Preserve explicit cancellation
         // and let a lost device go through the ordinary recovery path.
-        return e is InvalidOperationException || e is AggregateException || e is InvalidDataException ||
+        return e is InvalidOperationException || e is InvalidDataException ||
                e is IOException || e is OverflowException || e is OutOfMemoryException;
     }
     void TryTiles(List<string> files,Func<bool> cancelled){

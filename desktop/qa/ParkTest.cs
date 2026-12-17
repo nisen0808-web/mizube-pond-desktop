@@ -82,7 +82,10 @@ class ParkTest {
             var box=new Rectangle((int)Get(coords[1],"l")+20,(int)Get(coords[1],"t")+20,640,180);
             var view=(NativeWindow)New("Surface",desk,box);
             Set(run,"layer",view);
-            Call(run,"Load",view.Handle,640,180);
+            // Exercise the ordinary fallback and handoff even on a tiled GPU.
+            var disable=typeof(Renderer).GetField("disableTiles",BindingFlags.Static|BindingFlags.NonPublic);
+            disable.SetValue(null,true);
+            try{Call(run,"Load",view.Handle,640,180);}finally{disable.SetValue(null,false);}
             Call(run,"Seek",383.0);
             var queue=Get(run,"replacement");
             var first=(Renderer)Get(run,"renderer");

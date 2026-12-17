@@ -16,6 +16,7 @@ public sealed unsafe partial class Renderer {
         public void Read(Assembly a,string file,bool pack){
             id=file.Substring(0,file.Length-4);
             stream=a.GetManifestResourceStream(file);
+            if(stream==null)throw new InvalidDataException(file);
             pixels=new Bitmap(stream,false);
             if(pack){
                 var smaller=CompactAtlas(id,pixels,out plan);

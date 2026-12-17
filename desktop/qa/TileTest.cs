@@ -37,10 +37,16 @@ class TileTest {
     static void Restore(Renderer r){
         var timer=Stopwatch.StartNew();
         while(!(bool)Call(r,"Refill")){
+            var bank=Get(r,"tiles");
+            if(bank!=null && ((long)Get(bank,"reserved")>152L*1024*1024 ||
+                ((System.Collections.IList)Get(bank,"active")).Count>Math.Min(4,Environment.ProcessorCount)))
+                throw new Exception("Decode window exceeded");
             if(!Flag(r,"Pooled") || timer.Elapsed.TotalSeconds>60)throw new Exception("Incomplete refill");
             Thread.Sleep(4);
         }
-        Require(!Flag(r,"Parked") && Flag(r,"DeviceHealthy"),"complete healthy refill");
+        Require(!Flag(r,"Parked") && Flag(r,"DeviceHealthy") &&
+            (long)Get(Get(r,"tiles"),"reserved")==0 && (int)Get(Get(r,"tiles"),"loaded")==61,
+            "complete healthy refill and no outstanding pixel reservations");
     }
     static unsafe int FailMap(IntPtr c,IntPtr t,int n,IntPtr a,IntPtr b,IntPtr p,int k,int* flags,int* offsets,int* counts,int o){
         return unchecked((int)0x80004005);
@@ -81,14 +87,15 @@ class TileTest {
             Require(device.Equals(Get(r,"device")),"same D3D device");
             Match(r,reference,"after interruptions");
             Call(r,"Park");
-            var files=(System.Collections.IList)Get(Get(r,"tiles"),"files");
-            files[3]="missing-for-decoder-test.png";
+            var queue=(System.Collections.IList)Get(Get(r,"tiles"),"order");
+            var fault=queue[4];
+            fault.GetType().GetField("file",F).SetValue(fault,"missing-for-decoder-test.png");
             var timeout=Stopwatch.StartNew();
             while(Flag(r,"Pooled")){
                 if((bool)Call(r,"Refill") || timeout.Elapsed.TotalSeconds>30)throw new Exception("decode failure missed");
                 Thread.Sleep(3);
             }
-            Require(Flag(r,"Parked") && Flag(r,"DeviceHealthy"),"failed second batch releases the pool");
+            Require(Flag(r,"Parked") && Flag(r,"DeviceHealthy"),"failed queued decode releases the pool");
         }
         // Reset only this isolated test process to inject a separate failure.
         typeof(Renderer).GetField("disableTiles",BindingFlags.NonPublic|BindingFlags.Static).SetValue(null,false);
