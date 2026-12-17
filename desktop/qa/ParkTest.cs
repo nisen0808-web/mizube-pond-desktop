@@ -154,7 +154,7 @@ class ParkTest {
             Set(run,"needsStill",false);
             Set(run,"windowPaused",true);Step(run);
             double now=(double)Get(run,"clock").GetType().GetProperty("Now").GetValue(Get(run,"clock"),null);
-            Require((double)Get(run,"parkAt")>now+25 && !Parked(first) && Count(first)==61,"short pause retains only scene textures");
+            Require((double)Get(run,"parkAt")>now+25 && !Parked(first) && Count(first)==60,"short pause retains only scene textures");
             Set(run,"windowPaused",false);Step(run);
             Require((double)Get(run,"parkAt")==0 && first==Get(run,"renderer"),"brief interruption reuses device");
             Set(run,"covered",true);Step(run);
@@ -191,7 +191,7 @@ class ParkTest {
             Require((IntPtr)Get(stale,"device")==IntPtr.Zero,"changed quality retires old candidate");
             Step(run);Wait(queue);Step(run);
             var next=(Renderer)Get(run,"renderer");
-            Require(next!=first && !Parked(next) && Count(next)==61 && (bool)Get(next,"efficient") &&
+            Require(next!=first && !Parked(next) && Count(next)==60 && (bool)Get(next,"efficient") &&
                     (IntPtr)Get(first,"device")==IntPtr.Zero,"wake with latest settings and retire old device");
             Require(scene==(double)Get(run,"position") && sky==(double)Get(run,"skyPosition"),"both clocks held through handoff");
             Step(run);

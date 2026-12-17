@@ -31,7 +31,7 @@ public sealed partial class Renderer
             y+=3*stroke*glide;
             double span=SwallowScales[i]*(.963-.077*cs)*176;
             dogValue=(float)wrist;
-            Sprite("gsky",x,y,span,span,i>=4?.78:.96,0,.5,.5,yaw,pitch,bank,elbow);
+            Sprite(null,x,y,span,span,i>=4?.78:.96,0,.5,.5,yaw,pitch,bank,elbow);
         }
         dogValue=0;
         layer=0;

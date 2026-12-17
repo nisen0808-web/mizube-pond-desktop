@@ -45,7 +45,7 @@ class TileTest {
             Thread.Sleep(4);
         }
         Require(!Flag(r,"Parked") && Flag(r,"DeviceHealthy") &&
-            (long)Get(Get(r,"tiles"),"reserved")==0 && (int)Get(Get(r,"tiles"),"loaded")==61,
+            (long)Get(Get(r,"tiles"),"reserved")==0 && (int)Get(Get(r,"tiles"),"loaded")==60,
             "complete healthy refill and no outstanding pixel reservations");
     }
     static unsafe int FailMap(IntPtr c,IntPtr t,int n,IntPtr a,IntPtr b,IntPtr p,int k,int* flags,int* offsets,int* counts,int o){
@@ -71,7 +71,7 @@ class TileTest {
             if((int)Get(p.Value,"levels")!=want)throw new Exception("Unexpected mip policy "+p.Key);
             if(want>0)trimmed++;
         }
-        Require(trimmed==32 && images.Count==61,"32 bounded sheets, all other chains intact");
+        Require(trimmed==32 && images.Count==60 && !images.Contains("gsky"),"32 bounded sheets, all other chains intact");
     }
     static void CheckResize(string[] reference){
         string[] small;

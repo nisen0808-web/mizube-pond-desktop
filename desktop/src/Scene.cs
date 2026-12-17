@@ -12,8 +12,12 @@ public sealed unsafe partial class Renderer {
     void Sprite(string id,double x,double y,double width,double height,double alpha=1,double angle=0,double pivotX=0,double pivotY=0,double u=0,double v=0,double uw=1,double vh=1){
         if(alpha<.0001||width==0||height==0)return;
         SelectPixel(PixelFor(layer));
-        IP view=textures[id];
-        if(view!=last){bind(context,0,1,&view);last=view;}
+        // Layer 23 draws its swallows entirely in the shader. Leave the
+        // current view and the binding cache in sync for the next sprite.
+        if(layer!=23){
+            IP view=textures[id];
+            if(view!=last){bind(context,0,1,&view);last=view;}
+        }
         float* p=stackalloc float[36];
         p[0]=(float)x;p[1]=(float)y;p[2]=(float)width;p[3]=(float)height;
         p[4]=(float)pivotX;p[5]=(float)pivotY;p[6]=(float)Math.Cos(angle);p[7]=(float)Math.Sin(angle);

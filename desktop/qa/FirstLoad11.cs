@@ -37,6 +37,40 @@ public sealed unsafe partial class Renderer {
             return p.Width+"x"+p.Height+":"+Convert.ToBase64String(hash.Hash);
         }
     }
+    // Make only the first open ineligible for zero-copy input. A correct
+    // fallback must reopen the resource for the normal GDI+ path.
+    sealed class RetrySource : Assembly {
+        public int Opens;
+        public override Stream GetManifestResourceStream(string name){
+            if(++Opens==1)return new MemoryStream();
+            return Images.GetManifestResourceStream(name);
+        }
+    }
+    static void DecoderChecks(){
+        System.Drawing.Imaging.BitmapData data;
+        Require11(!NativePng.TryRead(null,out data) && data==null,"invalid source accepted");
+        using(var input=Images.GetManifestResourceStream("matte.png") as UnmanagedMemoryStream){
+            if(input!=null){
+                input.Position=1;
+                Require11(!NativePng.TryRead(input,out data) && data==null,"offset stream accepted");
+            }
+        }
+        foreach(var id in new[]{"railpivot","matte"}){
+            var source=new RetrySource();
+            using(var d=new Decoded()){
+                d.ReadTile(source,id+".png");
+                Require11(source.Opens==2 && (IntPtr)Field(d,"transfer")==IntPtr.Zero &&
+                    PixelHash(d)==Reference[id],"fallback differs "+id);
+            }
+        }
+        var image=new Decoded();
+        try{
+            image.ReadTile(Images,"railpivot.png");
+            Require11(PixelHash(image)==Reference[image.id],"STA decode differs");
+        }finally{image.Dispose();}
+        Require11((IntPtr)Field(image,"transfer")==IntPtr.Zero,"stale owner after disposal");
+        Console.WriteLine("PASS offset rejection, RGB and RGBA fallback, STA decode and ownership release");
+    }
     // Same batch size and decode method as RC10 original-mode startup.
     static long Batches(bool hash,out long peak,Action<Decoded,bool> upload=null){
         peak=0;
@@ -62,6 +96,7 @@ public sealed unsafe partial class Renderer {
     }
     static long Pipeline(TileScene q,bool hash,out long peak){
         long max=0;
+        int native=0;
         var seen=new HashSet<string>();
         var clock=Stopwatch.StartNew();
         q.LoadFirst((d,initial)=>{
@@ -74,16 +109,22 @@ public sealed unsafe partial class Renderer {
             Require11(jobs.Count+1<=Math.Min(4,Environment.ProcessorCount),"too many bitmaps");
             max=Math.Max(max,bytes);
             Require11(seen.Add(d.id),"duplicate texture "+d.id);
+            if((IntPtr)Field(d,"transfer")!=IntPtr.Zero)native++;
             if(hash)Require11(Reference[d.id]==PixelHash(d),"pixel mismatch "+d.id);
         },null);
         clock.Stop();
         Clean11(q);
-        Require11(seen.Count==61,"incomplete image set");
+        Require11(seen.Count==60,"incomplete image set");
+        if(hash){
+            Console.WriteLine("WIC buffers={0}, GDI+ fallback={1}",native,seen.Count-native);
+            if(Array.IndexOf(Environment.GetCommandLineArgs(),"--require-wic")>=0)
+                Require11(native==seen.Count,"expected native decode");
+        }
         peak=max;
         return clock.ElapsedMilliseconds;
     }
     static void Failures(TileScene q){
-        foreach(int stopAt in new int[]{0,1,7,61}){
+        foreach(int stopAt in new int[]{0,1,7,60}){
             bool stopped=false;
             int count=0;
             try{q.LoadFirst((d,first)=>count++,()=>count==stopAt);}
@@ -110,7 +151,7 @@ public sealed unsafe partial class Renderer {
         Clean11(q);
         long peak;
         Pipeline(q,true,out peak);
-        Console.WriteLine("PASS cancel 0/1/7/61, view failure, missing PNG, clean drain and 61 identical images on retry");
+        Console.WriteLine("PASS cancel 0/1/7/60, view failure, missing PNG, clean drain and 60 identical images on retry");
     }
     static string[] Sample11(Renderer r){
         double[] times={4.9,65.2,153.45,382.1};
@@ -128,7 +169,7 @@ public sealed unsafe partial class Renderer {
     static void TestSoftware11(){
         ForceSoftware=true;
         using(var r=new Renderer(IntPtr.Zero,1920,540,false,null,true)){
-            Require11(r.Software && !r.Pooled && r.textures.Count==61,"WARP must stay on ordinary textures");
+            Require11(r.Software && !r.Pooled && r.textures.Count==60,"WARP must stay on ordinary textures");
             Console.WriteLine("PASS WARP requested pooling and correctly stayed on the ordinary path");
             var reference=Sample11(r);
             using(var queue=new TileScene(r,Pngs)){
@@ -189,13 +230,14 @@ public sealed unsafe partial class Renderer {
         try{
             foreach(string s in Images.GetManifestResourceNames())
                 if(s!="SaverPreview.png" && s.EndsWith(".png",StringComparison.Ordinal))Pngs.Add(s);
-            Require11(Pngs.Count==61,"resource list");
+            Require11(Pngs.Count==60 && !Pngs.Contains("gsky.png"),"resource list");
             long oldPeak,newPeak;
             Batches(true,out oldPeak);
+            DecoderChecks();
             using(var q=new TileScene(null,Pngs)){
                 Require11(q.Plan(null),"plan");
                 Pipeline(q,true,out newPeak);
-                Console.WriteLine("PASS 61 pixel hashes, processors={0}, RC10 raw bytes={1}, RC11 raw bytes={2}",
+                Console.WriteLine("PASS 60 pixel hashes, processors={0}, batch raw bytes={1}, queued raw bytes={2}",
                     Environment.ProcessorCount,oldPeak,newPeak);
                 Failures(q);
                 // Interleave both paths, excluding pixel hashing, I/O and D3D uploads.

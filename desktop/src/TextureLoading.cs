@@ -26,7 +26,26 @@ public sealed unsafe partial class Renderer {
             }
             data=pixels.LockBits(new Rectangle(Point.Empty,pixels.Size),ImageLockMode.ReadOnly,PixelFormat.Format32bppPArgb);
         }
+        // transfer is owned by this slot until upload or cancellation. No
+        // WIC object crosses from the decoder to the rendering thread.
+        IP transfer;
+        public void ReadTile(Assembly a,string file){
+            id=file.Substring(0,file.Length-4);
+            using(var source=a.GetManifestResourceStream(file)){
+                if(source==null)throw new InvalidDataException(file);
+                if(NativePng.TryRead(source as UnmanagedMemoryStream,out data)){
+                    transfer=data.Scan0;
+                    return;
+                }
+            }
+            Read(a,file,false);
+        }
         public void Dispose(){
+            if(transfer!=IP.Zero){
+                System.Runtime.InteropServices.Marshal.FreeHGlobal(transfer);
+                transfer=IP.Zero;data=null;
+                return;
+            }
             if(data!=null)pixels.UnlockBits(data);
             if(pixels!=null)pixels.Dispose();
             if(stream!=null)stream.Dispose();

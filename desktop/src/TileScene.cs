@@ -29,7 +29,8 @@ public sealed unsafe partial class Renderer {
         long initialUploads;
         // Bound the sum of raw BGRA image sizes, including decoded images
         // waiting on the owner thread. This excludes driver and codec scratch.
-        const long PixelBudget=140L*1024*1024, InitialBudget=96L*1024*1024;
+        const long PixelBudget=140L*1024*1024;
+        internal const long InitialBudget=96L*1024*1024;
         sealed class Slot { public string file; public long bytes,cost; public Task<Decoded> task; }
         readonly List<Slot> order=new List<Slot>();
         readonly List<Slot> active=new List<Slot>();
@@ -150,7 +151,7 @@ public sealed unsafe partial class Renderer {
         // Only PNG decode runs off-thread. Never touch D3D from a worker.
         static Decoded Decode(string file){
             var d=new Decoded();
-            try{d.Read(Assembly.GetExecutingAssembly(),file,false);return d;}
+            try{d.ReadTile(Assembly.GetExecutingAssembly(),file);return d;}
             catch{d.Dispose();throw;}
         }
         void Cancel(){
