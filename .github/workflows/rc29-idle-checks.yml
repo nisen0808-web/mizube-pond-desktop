@@ -61,6 +61,8 @@ jobs:
           ProcessWindow28.exe || exit /b 1
           "%csc%" /nologo /platform:x64 /codepage:65001 /r:System.Drawing.dll /out:NativeWindow29.exe ..\updates\rc29\NativeWindow29.cs || exit /b 1
           NativeWindow29.exe || exit /b 1
+          "%csc%" /nologo /platform:x64 /codepage:65001 /out:NativePower29.exe ..\updates\rc29\NativePower29.cs || exit /b 1
+          NativePower29.exe || exit /b 1
           "%csc%" /nologo /platform:x64 /codepage:65001 /out:HostSmoke27.exe ..\updates\rc27\HostSmoke27.cs || exit /b 1
           HostSmoke27.exe || exit /b 1
           call Build.cmd test || exit /b 1

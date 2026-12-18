@@ -28,6 +28,15 @@ static class PowerChecks29 {
         Check(b.Hidden && b.calls==6 && suspends==1,"off and lock");
         b.Display(1);b.Survey();Check(b.Hidden && b.calls==7,"locked");
         b.Session(8);b.Survey();Check(!b.Hidden && b.calls==8,"unlock");
+        // Exercise both baselines with an unavailable power source.
+        a=new Power28();b=new Power29();
+        a.eco=b.eco=1;a.Survey();b.Survey();
+        Check(a.Limit==30 && b.Limit==30,"initial eco setting");
+        a.eco=b.eco=0;a.fail=b.fail=true;
+        a.BatterySignal();b.BatterySignal();a.Survey();b.Survey();
+        Check(a.Limit==30 && b.Limit==30 && a.calls==3 && b.calls==3,"failed signal retains prior limits");
+        a.fail=b.fail=false;a.Survey();b.Survey();
+        Check(a.Limit==0 && b.Limit==0 && a.calls==4 && b.calls==4,"normal polling restored");
         var r=new Random(290018);
         a=new Power28();b=new Power29();
         int demand=0,signals=0;

@@ -42,7 +42,7 @@ sealed partial class Compare29 {
         windows[257].shape=new Rectangle(12,9,1,1);
         Pair();Check(Read(New,true,true)==4,"visible after budget");
         Check(Read(New,true,false)==4 && Read(New,false,true)==0,"budget in full scan");
-        Console.WriteLine("PASS RC29 edge and region comparisons={0}, total paired scans={1}",pairs-tests,pairs);
+        Console.WriteLine("PASS RC29 edge and region comparisons={0}",pairs-tests);
     }
     static void Measure(string name,bool clipped){
         var visible=Make(new Rectangle(Work.Left,Work.Top,60,60),0);
@@ -74,6 +74,6 @@ sealed partial class Compare29 {
         NativeName=IntPtr.Zero;
         Decisions();Storage();PixelEdges();
         Measure("ordinary",false);Measure("cross-display",true);
-        Console.WriteLine("PASS RC29 scan comparisons and scripted query counts");
+        Console.WriteLine("PASS RC29 scan comparisons and scripted query counts, total paired scans={0}",pairs);
     }
 }

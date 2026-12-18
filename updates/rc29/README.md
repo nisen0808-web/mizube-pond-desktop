@@ -15,5 +15,5 @@
 GitHub Actions 生成 Mizube_RC29_Source_Patch.zip。也可从分支根目录执行 `python updates/rc29/bundle29.py patch`，在不存在的 patch 目录生成开发包。保留 rc25、rc26、rc27、rc28、rc29、reference 六个目录。Windows x64 需要 .NET Framework 4.x 编译器、Python 3.9+、Node.js 18+。
 
 - 从开发包依次运行 `rc29\Verify.cmd`、`rc28\Verify.cmd`、`rc27\Verify.cmd`。比较代码使用相同的窗口和电源输入。调用次数基于测试输入，不能换算为整机 CPU、耗电或内存降幅。
-- 分支上的 Windows 集成测试把生产改动接到单独的 RC18 参考工程，运行双进程 Win32 窗口、桌面与屏保交接、WARP 渲染和资源回收测试。双进程使用屏幕外的真实窗口和模拟工作区，不代表真实双屏及物理显卡测试。
+- 分支上的 Windows 集成测试把生产改动接到单独的 RC18 参考工程，运行双进程 Win32 窗口、桌面与屏保交接、WARP 渲染和资源回收测试。另用编译后的电源模块核对根据 Windows 电源状态计算的帧率上限，并向测试对象注入两次显示状态变化。双进程使用屏幕外的真实窗口和模拟工作区，不代表真实双屏及物理显卡测试。
 - 在开发包根目录运行 `python rc29/package29.py Mizube_Desktop_3.1_RC24_Source.zip`，输出 Mizube_Desktop_3.1_RC29_Source.zip。会校验原始归档的 SHA-256 和源码匹配情况。需要支持硬链接的输出目录，不覆盖已有归档。CI 用合成源码归档检查迁移，未编译完整 RC24 产品包。正式打包前还需使用完整源码运行构建和验收。
