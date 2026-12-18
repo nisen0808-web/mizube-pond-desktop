@@ -36,14 +36,17 @@ static class ProcessWindow28 {
         Check(SetWindowPos(anchor,app,0,0,0,0,NoMoveOrActivate),"anchor");
         Thread.Sleep(45);
     }
-    static void Worker(IntPtr anchor,IntPtr app){
+    // Use a named, per-run event for synchronization. This avoids differences
+    // between the console code pages of the runner and its hidden child.
+    static readonly string[] Steps={"initial","edge","touch","away","back","hidden"};
+    static void Worker(IntPtr anchor,IntPtr app,string eventName){
+        Console.SetOut(new System.IO.StreamWriter(Console.OpenStandardOutput(),new System.Text.UTF8Encoding(false)){AutoFlush=true});
         var host=Assembly.LoadFrom("Mizube.exe").GetType("Host",true);
         var scan=(Scan)Delegate.CreateDelegate(typeof(Scan),host.GetMethod("ScanWindows",BindingFlags.Static|BindingFlags.NonPublic));
         Rectangle work=Rectangle.Empty;
-        string op;
-        while((op=Console.ReadLine())!=null){
-            op=op.TrimStart('\uFEFF');
-            Check(op=="initial" || op=="edge" || op=="touch" || op=="away" || op=="back" || op=="hidden","unknown operation");
+        using(var step=EventWaitHandle.OpenExisting(eventName))
+        foreach(string op in Steps){
+            Check(step.WaitOne(12000),"probe request timeout "+op);
             Check(op=="initial" || !work.IsEmpty,"test area not initialized");
             Box outer,extended;int hidden=0;
             Check(GetWindowRect(app,out outer),"rect");
@@ -68,37 +71,37 @@ static class ProcessWindow28 {
             Console.WriteLine("OK "+op+" app="+any);
         }
     }
-    static bool RunStep(Process child,string op){
-        child.StandardInput.WriteLine(op);child.StandardInput.Flush();
+    static bool RunStep(Process child,EventWaitHandle step,string op){
+        Check(step.Set(),"notify "+op);
         var read=child.StandardOutput.ReadLineAsync();
         Check(read.Wait(12000),"probe timeout "+op);
         string line=read.Result;
         Check(line!=null,"probe exited "+op);
-        line=line.TrimStart('\uFEFF');
         Console.WriteLine("native-window "+line);
         if(line.StartsWith("NO_DWM "))return false;
         Check(line.StartsWith("OK "+op+" ",StringComparison.Ordinal),"reply");
         return true;
     }
     [STAThread] static void Main(string[] args){
-        if(args.Length==2){Worker(new IntPtr(long.Parse(args[0])),new IntPtr(long.Parse(args[1])));return;}
+        if(args.Length==3){Worker(new IntPtr(long.Parse(args[0])),new IntPtr(long.Parse(args[1])),args[2]);return;}
         var anchor=Window(0x80);
         var app=Window(0);
+        string eventName="MizubeVerify28_"+Guid.NewGuid().ToString("N");
         try{
             Place(app,anchor,Left);
-            var info=new ProcessStartInfo(Assembly.GetExecutingAssembly().Location,anchor.ToInt64()+" "+app.ToInt64()){
+            var info=new ProcessStartInfo(Assembly.GetExecutingAssembly().Location,anchor.ToInt64()+" "+app.ToInt64()+" "+eventName){
                 UseShellExecute=false,CreateNoWindow=true,WindowStyle=ProcessWindowStyle.Hidden,
-                RedirectStandardInput=true,RedirectStandardOutput=true
+                RedirectStandardOutput=true,StandardOutputEncoding=System.Text.Encoding.UTF8
             };
+            using(var step=new EventWaitHandle(false,EventResetMode.AutoReset,eventName))
             using(var child=Process.Start(info)){
-                bool ok;
-                try{
-                    ok=RunStep(child,"initial");
-                    ok&=RunStep(child,"edge");ok&=RunStep(child,"touch");
-                    Place(app,anchor,Left+900);ok&=RunStep(child,"away");
-                    Place(app,anchor,Left);ok&=RunStep(child,"back");
-                    ShowWindow(app,0);ok&=RunStep(child,"hidden");
-                }finally{child.StandardInput.Close();}
+                bool ok=true;
+                foreach(string op in Steps){
+                    if(op=="away")Place(app,anchor,Left+900);
+                    if(op=="back")Place(app,anchor,Left);
+                    if(op=="hidden")ShowWindow(app,0);
+                    ok&=RunStep(child,step,op);
+                }
                 Check(child.WaitForExit(12000) && child.ExitCode==0,"probe process");
                 Console.WriteLine(ok?"PASS native cross-process scanner: 6 transitions, including one pixel and move-away":
                                       "SKIP visible native transitions: DWM did not expose an uncloaked frame");
