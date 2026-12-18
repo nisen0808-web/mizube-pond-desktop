@@ -1,0 +1,104 @@
+name: RC31 render cost and pixel regression
+on:
+  push:
+    branches: ['dev/rc31-render-cost']
+    paths:
+      - 'updates/rc31/**'
+      - '.github/workflows/rc31-render-cost.yml'
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            updates/rc25
+            updates/rc26
+            updates/rc27
+            updates/rc28
+            updates/rc29
+            updates/rc30
+            updates/rc31
+            desktop
+      - name: Extract only the sources for the cumulative patch
+        shell: pwsh
+        run: |
+          python updates/rc31/bundle31.py patch
+          if ($LASTEXITCODE -ne 0) { throw 'Bundle failed' }
+          Copy-Item -LiteralPath patch -Destination isolated -Recurse
+      - name: Verify RC31 cumulative archive and SHA guard
+        shell: cmd
+        run: call isolated\rc31\Verify.cmd
+      - name: Compare ordinary windows and verify complex regions against individual pixels
+        shell: cmd
+        run: call isolated\rc30\Verify.cmd
+      - name: Compare RC28 and RC29 window scans and battery queries
+        shell: cmd
+        run: call isolated\rc29\Verify.cmd
+      - name: Compare RC27 and RC28 on identical windows and measure allocations
+        shell: cmd
+        run: call isolated\rc28\Verify.cmd
+      - name: Retest the existing lease, power and wait logic
+        shell: cmd
+        run: call isolated\rc27\Verify.cmd
+      - name: Add previous wait gates to an isolated RC18 checkout
+        shell: cmd
+        working-directory: updates/rc27
+        run: node reference.cjs
+      - name: Apply the RC30 production edits to the isolated RC18 project
+        shell: pwsh
+        run: |
+          node -e "const fs=require('node:fs'),p=require('./patch/rc29/patch29.cjs'),s='desktop/src/DesktopPower.cs';fs.writeFileSync(s,p.power(fs.readFileSync(s,'utf8')));"
+          if ($LASTEXITCODE -ne 0) { throw 'Power patch failed' }
+          Copy-Item -LiteralPath patch/rc30/Coverage30.cs -Destination desktop/src/Coverage.cs -Force
+          if ((Get-FileHash desktop/src/Coverage.cs).Hash -ne (Get-FileHash patch/rc30/Coverage30.cs).Hash) { throw 'Source mismatch' }
+      - name: Capture the previous shader output on WARP
+        shell: cmd
+        working-directory: desktop
+        run: |
+          call Build.cmd || exit /b 1
+          "%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe" @Build.rsp /target:exe /main:Renderer /out:Probe31.exe src\*.cs obj\UniformTiles.cs ..\updates\rc31\Probe31.cs || exit /b 1
+          Probe31.exe before.txt || exit /b 1
+      - name: Compare raw frame hashes and validate deadlines and loading policy
+        shell: cmd
+        working-directory: desktop
+        run: |
+          node ..\updates\rc31\reference.cjs || exit /b 1
+          call Build.cmd || exit /b 1
+          "%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe" @Build.rsp /define:RC31 /target:exe /main:Renderer /out:Probe31.exe src\*.cs obj\UniformTiles.cs ..\updates\rc31\Probe31.cs || exit /b 1
+          Probe31.exe after.txt || exit /b 1
+          fc /b before.txt after.txt >nul || (fc before.txt after.txt & exit /b 1)
+          echo PASS RC31 byte-identical SHA256 lists across 40 captures
+      - name: Build and test the Win32 application, desktop handoff and native class lookup
+        shell: cmd
+        working-directory: desktop
+        run: |
+          fc /b Mizube.exe Mizube.scr || exit /b 1
+          set "csc=%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+          "%csc%" /nologo /platform:x64 /codepage:65001 /out:NativeChecks28.exe ..\updates\rc28\NativeChecks28.cs || exit /b 1
+          NativeChecks28.exe || exit /b 1
+          "%csc%" /nologo /platform:x64 /codepage:65001 /r:System.Drawing.dll /out:ProcessWindow28.exe ..\updates\rc28\ProcessWindow28.cs || exit /b 1
+          ProcessWindow28.exe || exit /b 1
+          "%csc%" /nologo /platform:x64 /codepage:65001 /r:System.Drawing.dll /out:NativeWindow29.exe ..\updates\rc29\NativeWindow29.cs || exit /b 1
+          NativeWindow29.exe || exit /b 1
+          "%csc%" /nologo /platform:x64 /codepage:65001 /r:System.Drawing.dll /out:NativeRegion30.exe ..\updates\rc30\NativeRegion30.cs || exit /b 1
+          NativeRegion30.exe || exit /b 1
+          "%csc%" /nologo /platform:x64 /codepage:65001 /out:NativePower29.exe ..\updates\rc29\NativePower29.cs || exit /b 1
+          NativePower29.exe || exit /b 1
+          "%csc%" /nologo /platform:x64 /codepage:65001 /out:HostSmoke27.exe ..\updates\rc27\HostSmoke27.cs || exit /b 1
+          HostSmoke27.exe || exit /b 1
+          call Build.cmd test || exit /b 1
+          call qa\CheckCpu.cmd || exit /b 1
+      - name: Validate first load, cancellation and WARP pixels
+        shell: cmd
+        working-directory: desktop
+        run: call qa\CheckFirstLoad.cmd
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: Mizube_RC31_Source_Patch
+          path: patch/
+          if-no-files-found: error

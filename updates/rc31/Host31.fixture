@@ -1,0 +1,2 @@
+            clock.Rest(wait);
+            if(!preview && adaptive)limit=TrainCap(position+Delta(now),limit);
