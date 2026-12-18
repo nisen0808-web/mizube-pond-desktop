@@ -18,7 +18,7 @@ class WindowInputs {
     }
     protected static W[] windows;
     protected static IntPtr NativeName;
-    protected static int reads,classes,dwm,clip,surfaces;
+    protected static int reads,classes,dwm,clip,surfaces,alphaReads;
     protected static int failAt,nestAt;
     protected static Action nested;
     protected static readonly Rectangle Work=new Rectangle(-120,45,768,216);
@@ -76,7 +76,7 @@ class WindowInputs {
         surfaces++;int f=windows[Id(h)].flags;return (f&64)!=0?1u:(f&128)!=0?0u:2u;
     }
     protected static bool GetLayeredWindowAttributes(IntPtr h,out uint key,out byte alpha,out uint flags){
-        int f=windows[Id(h)].flags;key=0;alpha=(byte)((f&256)!=0?0:255);
+        alphaReads++;int f=windows[Id(h)].flags;key=0;alpha=(byte)((f&256)!=0?0:255);
         flags=(f&512)!=0?0u:2u;return (f&1024)==0;
     }
 }
@@ -174,12 +174,12 @@ sealed class Compare28 : WindowInputs {
     static int sink;
     static long Run(string label,Scan scan,int loops){
         for(int i=0;i<500;i++)sink+=Read(scan,true,true);
-        reads=classes=dwm=clip=surfaces=0;
+        reads=classes=dwm=clip=surfaces=alphaReads=0;
         long before=allocated();
         for(int i=0;i<loops;i++)sink+=Read(scan,true,true);
         long bytes=allocated()-before;
-        Console.WriteLine("{0} loops={1} windowVisits={2} classes={3} dwm={4} regions={5} pid={6} managedBytes={7}",
-            label,loops,reads,classes,dwm,clip,surfaces,bytes);
+        Console.WriteLine("{0} loops={1} windowVisits={2} classes={3} dwm={4} regions={5} pid={6} alpha={7} managedBytes={8}",
+            label,loops,reads,classes,dwm,clip,surfaces,alphaReads,bytes);
         return bytes;
     }
     static void Measure(string label,int loops){
@@ -216,6 +216,8 @@ sealed class Compare28 : WindowInputs {
             }
             windows[12]=Make(frame,0);
             Measure("mixed",12000);
+            for(int i=0;i<12;i++){windows[i]=Make(frame,Layered);windows[i].flags=8;}
+            Measure("cloaked",12000);
             windows[0]=Make(Work,Tool);
             Check(Read(New,true,true)==1 && Read(Old,true,true)==1,"opaque tool");
             Measure("opaque",12000);
