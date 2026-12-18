@@ -1,0 +1,22 @@
+name: RC25 detached desktop regression
+on:
+  push:
+    branches: ['dev/rc25-detached-sleep']
+    paths:
+      - 'updates/rc25/**'
+      - '.github/workflows/rc25-detached-sleep.yml'
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: windows-2025
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          sparse-checkout: updates/rc25
+      - name: Exercise RC24 and RC25 C# lease traces and source migration
+        shell: cmd
+        working-directory: updates/rc25
+        run: call Verify.cmd
