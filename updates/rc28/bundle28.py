@@ -1,0 +1,23 @@
+"""Collect the source-only developer kit from this repository, with no binaries."""
+from pathlib import Path
+import shutil
+import sys
+
+root = Path(__file__).resolve().parents[2]
+target = Path(sys.argv[1])
+target.mkdir()
+files = {
+    'rc25': 'patch.cjs Host24.fixture YieldToSaver.cs.inc PowerStep.cs.inc DetachedSleep25.cs DetachedSleepTest25.cs PowerOverlap25.cs',
+    'rc26': 'patch26.cjs PowerStep.cs.inc YieldToSaver.cs.inc Signals.cs.inc SaverRest26.cs SaverRestTest26.cs',
+    'rc27': 'patch27.cjs HoldDark27.cs.inc SessionWatch.cs.inc SessionPower.cs.inc SaverRest26.cs Verify.cmd verify27.cjs HandoffTrace.cs.in IdleChecks.cs.inc SessionProbe27.cs package27.py test_package27.py',
+    'rc28': 'patch28.cjs Coverage28.cs Compare28.cs BuildChecks.cjs Verify.cmd package28.py test_package28.py README.md',
+}
+for folder, manifest in files.items():
+    (target / folder).mkdir()
+    for name in manifest.split():
+        shutil.copyfile(root / 'updates' / folder / name, target / folder / name)
+(target / 'reference').mkdir()
+for name in ('Coverage.cs','DesktopPower.cs'):
+    shutil.copyfile(root / 'desktop' / 'src' / name,target / 'reference' / name)
+shutil.copyfile(target / 'rc28' / 'README.md',target / 'README.md')
+print('Collected source files:',sum(p.is_file() for p in target.rglob('*')))

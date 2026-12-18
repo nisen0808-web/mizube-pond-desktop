@@ -1,0 +1,66 @@
+name: RC28 window coverage regression
+on:
+  push:
+    branches: ['dev/rc28-window-checks']
+    paths:
+      - 'updates/rc28/**'
+      - '.github/workflows/rc28-window-checks.yml'
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            updates/rc25
+            updates/rc26
+            updates/rc27
+            updates/rc28
+            desktop
+      - name: Extract only the sources for the cumulative patch
+        shell: pwsh
+        run: |
+          python updates/rc28/bundle28.py patch
+          if ($LASTEXITCODE -ne 0) { throw 'Bundle failed' }
+          Copy-Item -LiteralPath patch -Destination isolated -Recurse
+      - name: Compare RC27 and RC28 on identical windows and measure allocations
+        shell: cmd
+        run: call isolated\rc28\Verify.cmd
+      - name: Retest the existing lease, power and wait logic
+        shell: cmd
+        run: call isolated\rc27\Verify.cmd
+      - name: Add previous wait gates to an isolated RC18 checkout
+        shell: cmd
+        working-directory: updates/rc27
+        run: node reference.cjs
+      - name: Apply verified RC28 scanner to the integration copy
+        shell: pwsh
+        run: |
+          Copy-Item -LiteralPath patch/rc28/Coverage28.cs -Destination desktop/src/Coverage.cs -Force
+          if ((Get-FileHash desktop/src/Coverage.cs).Hash -ne (Get-FileHash patch/rc28/Coverage28.cs).Hash) { throw 'Source mismatch' }
+      - name: Build and test the Win32 application, desktop handoff and native class lookup
+        shell: cmd
+        working-directory: desktop
+        run: |
+          call Build.cmd || exit /b 1
+          fc /b Mizube.exe Mizube.scr || exit /b 1
+          set "csc=%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+          "%csc%" /nologo /platform:x64 /codepage:65001 /out:NativeChecks28.exe ..\updates\rc28\NativeChecks28.cs || exit /b 1
+          NativeChecks28.exe || exit /b 1
+          "%csc%" /nologo /platform:x64 /codepage:65001 /out:HostSmoke27.exe ..\updates\rc27\HostSmoke27.cs || exit /b 1
+          HostSmoke27.exe || exit /b 1
+          call Build.cmd test || exit /b 1
+          call qa\CheckCpu.cmd || exit /b 1
+      - name: Validate first load, cancellation and WARP pixels
+        shell: cmd
+        working-directory: desktop
+        run: call qa\CheckFirstLoad.cmd
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: Mizube_RC28_Source_Patch
+          path: patch/
+          if-no-files-found: error
