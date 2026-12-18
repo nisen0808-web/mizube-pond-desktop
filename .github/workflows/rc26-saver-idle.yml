@@ -1,0 +1,62 @@
+name: RC26 desktop saver idle regression
+on:
+  push:
+    branches: ['dev/rc26-saver-idle']
+    paths:
+      - 'updates/rc26/**'
+      - '.github/workflows/rc26-saver-idle.yml'
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            updates/rc25
+            updates/rc26
+            desktop
+      - name: Isolate the cumulative source patch
+        shell: pwsh
+        run: |
+          foreach ($name in 'rc25','rc26','reference') {
+            New-Item -ItemType Directory -Path "patch/$name" -Force | Out-Null
+          }
+          foreach ($name in 'patch.cjs','Host24.fixture','YieldToSaver.cs.inc','PowerStep.cs.inc','DetachedSleep25.cs','DetachedSleepTest25.cs','PowerOverlap25.cs') {
+            Copy-Item -LiteralPath "updates/rc25/$name" -Destination patch/rc25
+          }
+          Copy-Item -LiteralPath desktop/src/DesktopPower.cs -Destination patch/reference
+          git ls-files updates/rc26 | Where-Object { $_ -notmatch '/(\.gitignore|reference\.cjs|HostSmoke26\.cs)$' } | ForEach-Object {
+            Copy-Item -LiteralPath $_ -Destination patch/rc26
+          }
+          Copy-Item -LiteralPath patch/rc26/README.md -Destination patch
+          Copy-Item -LiteralPath patch -Destination isolated -Recurse
+      - name: Compare timed handoffs and exercise native Win32 waits
+        shell: cmd
+        run: call isolated\rc26\Verify.cmd
+      - name: Prepare RC18 integration copy with RC26 wait logic
+        shell: cmd
+        working-directory: updates/rc26
+        run: node reference.cjs
+      - name: Compile public reference and test actual desktop handoff
+        shell: cmd
+        working-directory: desktop
+        run: |
+          call Build.cmd || exit /b 1
+          fc /b Mizube.exe Mizube.scr || exit /b 1
+          "%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /platform:x64 /codepage:65001 /out:HostSmoke26.exe ..\updates\rc26\HostSmoke26.cs || exit /b 1
+          HostSmoke26.exe || exit /b 1
+          call Build.cmd test || exit /b 1
+          call qa\CheckCpu.cmd || exit /b 1
+      - name: Check first-load cancellation and software-rendered frames
+        shell: cmd
+        working-directory: desktop
+        run: call qa\CheckFirstLoad.cmd
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: Mizube_RC26_Source_Patch
+          path: patch/
+          if-no-files-found: error
