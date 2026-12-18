@@ -4,7 +4,7 @@ using System;
 // driver is simulated. Both versions use the source blocks from the patch.
 sealed class HandoffTrace {
     class Lease {
-        internal bool owns=true, present, blocked;
+        internal bool owns=true, present, blocked=false;
         internal bool SaverPresent(){return present;}
         internal bool TryDrawing(){return owns=!blocked && !present;}
         internal void LeaveDrawing(){owns=false;}
@@ -54,15 +54,49 @@ sealed class HandoffTrace {
     static HandoffTrace Dark(){
         var r=new HandoffTrace();r.Tick(0,true,true);return r;
     }
+    static void Stress(){
+        var random=new Random(250018);
+        var q=Dark();
+        double time=0,start=0;
+        bool hidden=true,active=true;
+        int count=0;
+        for(int i=0;i<100000;i++){
+            time+=random.Next(1,9)*.125;
+            if(q.renderer==null){
+                q=new HandoffTrace();
+                q.Tick(time,true,true);
+                start=time;hidden=true;active=true;
+                continue;
+            }
+            if(random.Next(50)==0)active=!active;
+            if(random.Next(90)==0){
+                hidden=!hidden;
+                if(hidden)start=time;
+            }
+            if(hidden && random.Next(120)==0){
+                q.power.Set(false);q.power.Set(true);
+                start=time;
+            }
+            q.replacement.Busy=random.Next(6)==0;
+            bool retire=hidden && time-start>=30 && !q.replacement.Busy;
+            q.Tick(time,active,hidden);
+            if((q.renderer==null)!=retire || q.releases!=(retire?1:0))
+                throw new Exception("lifetime mismatch at step "+i);
+            if(retire)count++;
+        }
+        if(count<100)throw new Exception("insufficient completed intervals");
+        Console.WriteLine("PASS scheduled steps=100000 completed intervals="+count);
+    }
     static void Main(){
         var r=Dark();
         r.Tick(5,false,true);
-        Check(r.desktopLease.owns && !r.yielding,"reclaim drawing lease");
+        Check(r.desktopLease.owns && !r.yielding && r.dirty && r.retry==0,"reclaim drawing lease");
         r.Tick(29.999,false,true);
         Check(r.renderer!=null,"too early");
         r.Tick(30,false,true);
 #if BASELINE
         r.Tick(180,false,true);
+        Check(!r.waking && r.parkAt==0 && !r.desktopLease.blocked,"baseline timers");
         Check(r.renderer!=null && r.releases==0,"RC24 reproducer failed");
         Console.WriteLine("RC24 reproduced: retained at t=180 after saver left at t=5");
 #else
@@ -102,12 +136,13 @@ sealed class HandoffTrace {
         r=Dark();r.layer=new object();r.Tick(32,false,true);
         Check(r.releases==0 && r.saverSleepUntil==0,"attached");
         r=Dark();r.Tick(2,false,true);r.Load(IntPtr.Zero,1,1);
-        Check(r.saverSleepUntil==0,"new device inherited deadline");
+        Check(r.saverSleepUntil==0 && !r.waking && r.parkAt==0,"new device inherited deadline");
         r=new HandoffTrace();r.desktopLease=null;r.Tick(0,false,true);r.Tick(75,false,true);
         Check(r.renderer!=null && r.saverSleepUntil==0,"no desktop lease");
         r=new HandoffTrace();r.Tick(0,true,false);r.Tick(3600,true,false);
         Check(r.releases==0 && r.saverSleepUntil==0,"visible saver");
         Console.WriteLine("PASS RC25 C# handoff checks: "+checks);
+        Stress();
 #endif
     }
 }
