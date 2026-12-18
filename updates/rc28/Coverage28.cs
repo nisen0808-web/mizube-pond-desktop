@@ -153,6 +153,7 @@ public static partial class Host {
         mostlyCovered=hasApp=false;
         if(anchor==Z || area.Width<=0 || area.Height<=0)return false;
         List<Rectangle> visible=null;
+        bool appsOnly=false;
         try{
             // Walk only siblings above the desktop icon host or preview form.
             // Bound the walk like Follows in case the shell changes underneath us.
@@ -168,7 +169,7 @@ public static partial class Host {
                 int style=GetWindowLong(h,-20);
                 // Both the application and opaque-coverage rules exclude these styles.
                 if((style&(Transparent|NoActivate))!=0)continue;
-                bool opaque=OpaqueCandidate(style,false);
+                bool opaque=!appsOnly && OpaqueCandidate(style,false);
                 // A non-opaque window can affect only the any-app rule.
                 // Never discard opaque tools or menus: they can occlude pixels.
                 if(!opaque && (!checkApps || hasApp || !AppStyle28(style)))continue;
@@ -189,11 +190,20 @@ public static partial class Host {
                         outer.Left+r.l,outer.Top+r.t,outer.Left+r.r,outer.Top+r.b));
                     hasApp=shape.Width>0 && shape.Height>0 && area.IntersectsWith(shape);
                 }
+                if(appsOnly){
+                    if(hasApp)return false;
+                    continue;
+                }
                 bool solid=opaque && framed && RectangularWindow(kind,Rectangle.FromLTRB(r.l,r.t,r.r,r.b),outer.Size);
                 bool full;
-                if(ConsiderWindow(area,frame,solid,hasApp,stopAtApp,ref visible,out full))return full;
+                if(ConsiderWindow(area,frame,solid,hasApp,stopAtApp,ref visible,out full)){
+                    if(full || hasApp || !checkApps)return full;
+                    // Fragment budget exhausted. Coverage is unknown. Stop cutting
+                    // rectangles, but a later ordinary window can still pause us.
+                    appsOnly=true;
+                }
             }
-            mostlyCovered=visible!=null && MostlyCovered(visible,area);
+            mostlyCovered=!appsOnly && visible!=null && MostlyCovered(visible,area);
             return false;
         }finally{ReturnRegions28(visible);}
     }

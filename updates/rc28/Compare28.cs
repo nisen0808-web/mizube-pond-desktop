@@ -144,11 +144,54 @@ sealed class Compare28 : WindowInputs {
         for(int i=0;i<512;i++)windows[i]=Make(small,Layered|Tool);
         windows[512]=Make(Work,0);
         Pair();Check(Read(New,true,true)==0,"512-window bound");
-        // Fragment cap, early exit, next clear scan.
-        windows=new W[300];
-        for(int i=0;i<300;i++)windows[i]=Make(new Rectangle(Work.Left+1+i*2,Work.Top,1,Work.Height),Tool);
+        // Exactly one cut over the fragment cap. No windows remain.
+        windows=new W[256];
+        for(int i=0;i<windows.Length;i++)windows[i]=Make(new Rectangle(Work.Left+1+i*2,Work.Top,1,Work.Height),Tool);
         Pair();windows=new W[0];Pair();
         Console.WriteLine("PASS identical full/mostly/app results, paired scans="+pairs);
+    }
+    // The earlier scanner stopped all work once the 257th fragment was made.
+    // Keep this intentional difference separate from the paired equivalence set.
+    static void Overflow(){
+        windows=new W[301];
+        for(int i=0;i<300;i++)windows[i]=Make(new Rectangle(Work.Left+1+i*2,Work.Top,1,Work.Height),Tool);
+        var pixel=new Rectangle(Work.Right-1,Work.Bottom-1,1,1);
+        windows[300]=Make(pixel,0);
+        for(int q=0;q<2;q++){
+            bool quit=q!=0;
+            reads=0;
+            Check(Read(Old,true,quit)==0 && reads==256,"reproduce missed application");
+            reads=classes=dwm=surfaces=0;
+            Check(Read(New,true,quit)==4 && reads==301 && classes==257 && dwm==514 && surfaces==1,"app after cap");
+            reads=0;
+            Check(Read(New,false,quit)==0 && reads==256,"no extra coverage-only work");
+        }
+        windows[300]=Make(Work,Tool);
+        Check(Read(New,true,true)==0,"no coverage from discarded region data");
+        windows[300]=Make(pixel,Layered);windows[300].flags=256;
+        Check(Read(New,true,true)==0,"alpha zero after cap");
+        windows[300].flags=8;
+        Check(Read(New,true,true)==0,"cloaked after cap");
+        windows[300]=Make(pixel,Tool|ForceApp);
+        Check(Read(New,true,true)==4,"forced application after cap");
+        windows[300]=Make(pixel,0);windows[300].name="#32768";
+        Check(Read(New,true,true)==0,"menu after cap");
+        Array.Resize(ref windows,513);
+        for(int i=300;i<512;i++)windows[i]=Make(pixel,Tool);
+        windows[512]=Make(pixel,0);
+        reads=0;
+        Check(Read(New,true,true)==0 && reads==512,"bound even after overflow");
+        windows[511]=Make(pixel,0);
+        Check(Read(New,true,true)==4,"last permitted window");
+        // A grid can hit the budget with far fewer than 256 windows.
+        windows=new W[32];
+        for(int i=0;i<16;i++)windows[i]=Make(new Rectangle(Work.Left+5+30*i,Work.Top,2,Work.Height),Tool);
+        for(int i=0;i<15;i++)windows[16+i]=Make(new Rectangle(Work.Left,Work.Top+3+10*i,Work.Width,2),Tool);
+        windows[31]=Make(pixel,0);
+        Check(Read(Old,true,false)==0 && Read(New,true,false)==4,"grid hides late application");
+        windows=new W[0];
+        Check(Read(New,true,true)==0,"empty after overflow");
+        Console.WriteLine("PASS fragment limit: grid and stripe layouts reproduced old miss, found 1px app, filtered tools/menu/cloaked/alpha, 512 cap");
     }
     static void Storage(){
         var a=Make(new Rectangle(Work.Left,Work.Top,380,Work.Height),Tool);
@@ -231,6 +274,6 @@ sealed class Compare28 : WindowInputs {
         }finally{DestroyWindow(NativeName);NativeName=Z;}
     }
     [STAThread]static void Main(){
-        Decisions();Storage();Benchmark();
+        Decisions();Overflow();Storage();Benchmark();
     }
 }
