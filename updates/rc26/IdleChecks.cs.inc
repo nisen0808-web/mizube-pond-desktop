@@ -59,5 +59,12 @@
         t=Empty(true);t.Tick(1,true,false);
         Check(t.clock.delay==.25 && t.power.surveys==2,"woke but saver still owns lease");
         t.Tick(2,false,false);Check(t.restores==1 && !t.yielding,"lease return");
+        // Missing availability changes alone must never enable a long wait.
+        t=Empty(true);t.power.SaverSignalsReady26=false;
+        t.Tick(1,false,true);
+        Check(t.power.surveys==2 && t.restores==0,"lost registration on return");
+        t=Empty(true);t.stop.failed=true;t.Tick(1,true,true);
+        t.Tick(1.25,false,false);
+        Check(t.restores==1 && !t.yielding,"recovery after failed wait");
         Console.WriteLine("PASS idle guards and wake transitions");
     }

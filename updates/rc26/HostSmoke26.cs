@@ -3,6 +3,7 @@
 using System;
 using System.Diagnostics;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Runtime.Serialization;
 static class HostSmoke26 {
@@ -15,6 +16,32 @@ static class HostSmoke26 {
     static void Set(object o,string n,object v){o.GetType().GetField(n,F).SetValue(o,v);}
     static object Call(object o,string n,params object[] args){return o.GetType().GetMethod(n,F).Invoke(o,args);}
     static void Check(bool ok,string why){if(!ok)throw new Exception(why);}
+    [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
+    [DllImport("user32.dll")] static extern bool PostThreadMessageW(uint tid,uint message,UIntPtr w,IntPtr l);
+    [DllImport("user32.dll")] static extern bool PeekMessageW(IntPtr buffer,IntPtr window,uint min,uint max,uint remove);
+    const uint ProbeMessage=0x8026;
+    static long Interrupt(object run,EventWaitHandle stop,bool viaQueue){
+        IntPtr msg=Marshal.AllocHGlobal(64);
+        try{
+            uint tid=GetCurrentThreadId();
+            // Create this STA's message queue before the worker posts.
+            Check(!PeekMessageW(msg,IntPtr.Zero,ProbeMessage,ProbeMessage,1),"stale test message");
+            bool sent=false;
+            var worker=new Thread(new ThreadStart(delegate{
+                Thread.Sleep(100);
+                sent=viaQueue ? PostThreadMessageW(tid,ProbeMessage,UIntPtr.Zero,IntPtr.Zero) : stop.Set();
+            }));
+            var watch=Stopwatch.StartNew();
+            worker.Start();
+            try{Call(run,"Step");watch.Stop();}finally{worker.Join();}
+            Check(sent && (bool)Get(run,"yielding") && (bool)Get(run,"saverMayRest26"),"not an idle wait");
+            Check(viaQueue ? PeekMessageW(msg,IntPtr.Zero,ProbeMessage,ProbeMessage,1) : stop.WaitOne(0),
+                  "wake source consumed");
+            long elapsed=watch.ElapsedMilliseconds;
+            Check(elapsed>=70 && elapsed<900,"unexpected wait interval: "+elapsed);
+            return elapsed;
+        }finally{Marshal.FreeHGlobal(msg);}
+    }
     [STAThread] static void Main(){
         asm=Assembly.LoadFrom("Mizube.exe");
         string key=@"Local\Mizube.Idle26."+Guid.NewGuid().ToString("N");
@@ -51,6 +78,21 @@ static class HostSmoke26 {
                 Check(!(bool)Get(run,"yielding") && (bool)Call(desk,"DrawingPresent"),"return");
                 Check(Get(run,"renderer")==null && Get(run,"layer")==null,"restored while dark");
                 Console.WriteLine("PASS real lease return while dark, no render surface");
+                using(var second=New("SaverLease",key)){
+                    Check((bool)Call(second,"TrySaver"),"second saver");
+                    Set(run,"leasePoll",0.0);
+                    long messageMs=Interrupt(run,stop,true);
+                    Check(!(bool)Call(second,"DrawingPresent"),"desktop still drawing");
+                    // The previous wake was earlier than the default 250ms poll.
+                    // Deliver another display notification to request an immediate recheck.
+                    Call(p,"Display",0);
+                    long stopMs=Interrupt(run,stop,false);
+                    Call(run,"Step");
+                    Check((bool)Get(run,"ending"),"Stop was not honored on the next iteration");
+                    Check(Get(run,"renderer")==null && Get(run,"layer")==null,"allocated on exit");
+                    Console.WriteLine("PASS real Runner.Step interrupted: Message="+messageMs+
+                        "ms Stop="+stopMs+"ms, next Step exited, no surface");
+                }
             }finally{
                 Set(run,"power",null);
                 Set(run,"desktopLease",null);
