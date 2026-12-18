@@ -174,7 +174,7 @@ public static partial class Host {
                 if(!opaque && (!checkApps || hasApp || !AppStyle28(style)))continue;
                 WindowKind28 type=ReadKind28(h);
                 if(type==WindowKind28.Shell)continue;
-                if(!opaque && (type!=WindowKind28.Ordinary || !ApplicationSurface(h,style)))continue;
+                if(!opaque && type!=WindowKind28.Ordinary)continue;
                 int cloaked;
                 if(CloakState(h,14,out cloaked,4)!=0 || cloaked!=0)continue;
                 bool framed=WindowFrame(h,9,out r,16)==0;
@@ -183,7 +183,8 @@ public static partial class Host {
                 if(frame.Width<=0 || frame.Height<=0)continue;
                 int kind=GetWindowRgnBox(h,out r);
                 if(kind==1)continue; // NULLREGION
-                if(checkApps && !hasApp && AppFrame28(area,frame,style,type) && (!opaque || ApplicationSurface(h,style))){
+                // Keep PID/alpha checks after DWM bounds and region rejection.
+                if(checkApps && !hasApp && AppFrame28(area,frame,style,type) && ApplicationSurface(h,style)){
                     Rectangle shape=kind==0?frame:Rectangle.Intersect(frame,Rectangle.FromLTRB(
                         outer.Left+r.l,outer.Top+r.t,outer.Left+r.r,outer.Top+r.b));
                     hasApp=shape.Width>0 && shape.Height>0 && area.IntersectsWith(shape);

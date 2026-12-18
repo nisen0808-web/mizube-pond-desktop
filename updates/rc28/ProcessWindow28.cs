@@ -42,7 +42,9 @@ static class ProcessWindow28 {
         Rectangle work=Rectangle.Empty;
         string op;
         while((op=Console.ReadLine())!=null){
-            if(op=="quit")return;
+            op=op.TrimStart('\uFEFF');
+            Check(op=="initial" || op=="edge" || op=="touch" || op=="away" || op=="back" || op=="hidden","unknown operation");
+            Check(op=="initial" || !work.IsEmpty,"test area not initialized");
             Box outer,extended;int hidden=0;
             Check(GetWindowRect(app,out outer),"rect");
             bool visible=IsWindowVisible(app);
@@ -72,9 +74,10 @@ static class ProcessWindow28 {
         Check(read.Wait(12000),"probe timeout "+op);
         string line=read.Result;
         Check(line!=null,"probe exited "+op);
+        line=line.TrimStart('\uFEFF');
         Console.WriteLine("native-window "+line);
         if(line.StartsWith("NO_DWM "))return false;
-        Check(line.StartsWith("OK "+op+" "),"reply");
+        Check(line.StartsWith("OK "+op+" ",StringComparison.Ordinal),"reply");
         return true;
     }
     [STAThread] static void Main(string[] args){

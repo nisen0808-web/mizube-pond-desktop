@@ -95,7 +95,13 @@ sealed class Compare28 : WindowInputs {
     static void Pair(){
         for(int mask=0;mask<4;mask++){
             bool apps=(mask&1)!=0,quit=(mask&2)!=0;
-            int a=Read(Old,apps,quit),b=Read(New,apps,quit);
+            reads=classes=dwm=clip=surfaces=alphaReads=0;
+            int a=Read(Old,apps,quit);
+            int v=reads,c=classes,d=dwm,r=clip,p=surfaces,t=alphaReads;
+            reads=classes=dwm=clip=surfaces=alphaReads=0;
+            int b=Read(New,apps,quit);
+            if(reads!=v || classes>c || dwm>d || clip>r || surfaces!=p || alphaReads!=t)
+                throw new Exception("query count regression at "+pairs);
             if(a!=b)throw new Exception("mismatch at pair "+pairs+" "+a+" vs "+b);
             pairs++;
         }
@@ -185,9 +191,9 @@ sealed class Compare28 : WindowInputs {
     static void Measure(string label,int loops){
         Pair();
         long oldBytes=Run("RC27 "+label,Old,loops);
-        int visits=reads,prior=dwm;
+        int visits=reads,prior=dwm,pids=surfaces,attrs=alphaReads;
         long newBytes=Run("RC28 "+label,New,loops);
-        Check(reads==visits && dwm<=prior,"unnecessary additional queries");
+        Check(reads==visits && dwm<=prior && surfaces==pids && alphaReads==attrs,"additional queries");
         if(label=="mixed")Check(dwm<prior,"no skipped calls");
         Check(oldBytes>0 && newBytes<oldBytes/10,"allocation regression: "+label);
     }
