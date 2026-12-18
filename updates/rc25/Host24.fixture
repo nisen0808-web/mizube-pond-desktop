@@ -1,0 +1,57 @@
+// Minimal source excerpt. Only the handoff method and the beginning
+// of Step are needed to compare lease behavior without Direct3D.
+bool YieldToSaver(double now){
+if(desktopLease==null)return false;
+if(now>=leasePoll){
+leasePoll=now+.25;
+if(desktopLease.SaverPresent()){
+if(!yielding){
+Suspend(true);
+LeaveForSaver();
+yielding=true;
+saverSleepUntil=0;
+}
+// A visible saver can reuse the detached device on exit.
+// When the display stays off, retire the last device too.
+if(renderer!=null){
+if(power==null || !power.Hidden)saverSleepUntil=0;
+else if(saverSleepUntil==0)saverSleepUntil=now+ParkDelay;
+else if(now>=saverSleepUntil)Release();
+}
+if(!replacement.Busy)desktopLease.LeaveDrawing();
+}else if(yielding && !replacement.Busy && desktopLease.TryDrawing()){
+yielding=false;
+poll=retry=0;
+dirty=true;
+}
+}
+return yielding;
+}
+
+void Release() {
+releaseAt=0;
+}
+
+void Load(IntPtr hwnd,int w,int h) {
+parkAt=0;waking=false;
+}
+
+void Step() {
+double now=clock.Now;
+if(YieldToSaver(now)){clock.Rest(.25);return;}
+ExpireInterrupted(now);
+if(power!=null) {
+if(power.Changed || now>=powerPoll){
+if(power.Changed)poll=0;
+power.Survey();powerPoll=now+.8;
+}
+if(power.Hidden){
+if(releaseAt>0 || (renderer!=null && renderer.WindowDecodePending))PauseReload();
+Suspend(true);Hold(now,.25);return;
+}
+}
+}
+
+void RegisterPower() {
+power.OnSuspend=delegate { Suspend(true); };
+}

@@ -1,0 +1,113 @@
+using System;
+
+// A deterministic shell for the C# lease and power gates. Only the outer
+// driver is simulated. Both versions use the source blocks from the patch.
+sealed class HandoffTrace {
+    class Lease {
+        internal bool owns=true, present, blocked;
+        internal bool SaverPresent(){return present;}
+        internal bool TryDrawing(){return owns=!blocked && !present;}
+        internal void LeaveDrawing(){owns=false;}
+    }
+    class Worker {internal bool Busy;internal bool Pending {get{return Busy;}}}
+    class Scene {internal bool Parked, PoolLoading, WindowDecodePending=false;}
+    class Display {
+        internal bool Hidden, Changed;
+        internal Action OnSuspend;
+        internal int surveys;
+        internal void Set(bool hidden){
+            bool edge=hidden && !Hidden;
+            Changed=true; Hidden=hidden;
+            if(edge)OnSuspend();
+        }
+        internal void Survey(){surveys++;Changed=false;}
+    }
+    class Clock {internal double Now;internal void Rest(double seconds){}}
+    const double ParkDelay=30;
+    readonly Clock clock=new Clock();
+    Lease desktopLease=new Lease();
+    readonly Worker replacement=new Worker();
+    readonly Display power=new Display();
+    Scene renderer=new Scene();
+    object layer=new object();
+    double saverSleepUntil,leasePoll,powerPoll,poll,retry,releaseAt,parkAt;
+    bool waking,dirty,yielding;
+    int releases,detaches;
+    void Suspend(bool value){}
+    void ExpireInterrupted(double now){}
+    void PauseReload(){}
+    void Hold(double a,double b){}
+    void LeaveForSaver(){detaches++;layer=null;if(renderer!=null){renderer.Parked=true;renderer.PoolLoading=false;}}
+    HandoffTrace(){RegisterPower();}
+    void Tick(double now,bool saver,bool hidden){
+        clock.Now=now;
+        if(desktopLease!=null)desktopLease.present=saver;
+        if(power.Hidden!=hidden)power.Set(hidden);
+        Step();
+    }
+    // INSERT_HOST
+    static int checks;
+    static void Check(bool b,string name){
+        if(!b)throw new Exception(name);
+        checks++;
+    }
+    static HandoffTrace Dark(){
+        var r=new HandoffTrace();r.Tick(0,true,true);return r;
+    }
+    static void Main(){
+        var r=Dark();
+        r.Tick(5,false,true);
+        Check(r.desktopLease.owns && !r.yielding,"reclaim drawing lease");
+        r.Tick(29.999,false,true);
+        Check(r.renderer!=null,"too early");
+        r.Tick(30,false,true);
+#if BASELINE
+        r.Tick(180,false,true);
+        Check(r.renderer!=null && r.releases==0,"RC24 reproducer failed");
+        Console.WriteLine("RC24 reproduced: retained at t=180 after saver left at t=5");
+#else
+        Check(r.renderer==null && r.releases==1,"failed to reclaim at deadline");
+        r.Tick(300,false,true);
+        Check(r.releases==1 && r.saverSleepUntil==0,"second release");
+        r=Dark();r.Tick(5,false,true);r.Tick(8,true,true);r.Tick(29.999,true,true);
+        Check(r.saverSleepUntil==30 && !r.desktopLease.owns,"second saver restarted deadline");
+        Check(r.detaches==1,"duplicate detach");
+        r.Tick(30,true,true);
+        Check(r.releases==1 && r.yielding,"saver left active");
+        r=Dark();r.Tick(2,false,true);r.renderer.PoolLoading=true;r.Tick(4,true,true);
+        Check(r.detaches==2 && !r.renderer.PoolLoading,"partial restore not discarded");
+        r=Dark();r.Tick(2,false,true);r.waking=true;r.Tick(30,false,true);
+        Check(r.releases==0,"release during refill");
+        r.waking=false;r.Tick(30.25,false,true);Check(r.releases==1,"refill ended");
+        r=Dark();r.Tick(2,false,true);r.Tick(29.999,false,false);r.Tick(30,false,true);
+        Check(r.saverSleepUntil==60 && r.releases==0,"visible reset");
+        r.Tick(60,false,true);Check(r.releases==1,"new deadline");
+        r=Dark();r.power.Set(false);r.power.Set(true);r.Tick(20,true,true);
+        r.Tick(30,true,true);Check(r.saverSleepUntil==50 && r.releases==0,"edge between ticks");
+        r.Tick(50,true,true);Check(r.releases==1,"edge after timeout");
+        r=Dark();r.Tick(2,true,true);
+        Check(r.power.surveys==2,"survey under saver");
+        r.replacement.Busy=true;r.Tick(30,false,true);
+        Check(r.releases==0 && r.saverSleepUntil==30,"release while busy");
+        r.replacement.Busy=false;r.Tick(30.01,false,true);
+        Check(r.releases==1,"worker completion lost original deadline");
+        r=Dark();r.desktopLease.blocked=true;r.Tick(90,false,true);
+        Check(r.releases==1 && r.yielding && !r.desktopLease.owns,"blocked lease");
+        r.desktopLease.blocked=false;r.Tick(91,false,false);
+        Check(!r.yielding && r.desktopLease.owns,"cold recovery lease");
+        r=Dark();r.Tick(30,false,false);
+        Check(r.releases==0 && r.saverSleepUntil==0,"visible at deadline");
+        r=Dark();r.renderer.Parked=false;r.Tick(32,false,true);
+        Check(r.releases==0 && r.saverSleepUntil==0,"unparked");
+        r=Dark();r.layer=new object();r.Tick(32,false,true);
+        Check(r.releases==0 && r.saverSleepUntil==0,"attached");
+        r=Dark();r.Tick(2,false,true);r.Load(IntPtr.Zero,1,1);
+        Check(r.saverSleepUntil==0,"new device inherited deadline");
+        r=new HandoffTrace();r.desktopLease=null;r.Tick(0,false,true);r.Tick(75,false,true);
+        Check(r.renderer!=null && r.saverSleepUntil==0,"no desktop lease");
+        r=new HandoffTrace();r.Tick(0,true,false);r.Tick(3600,true,false);
+        Check(r.releases==0 && r.saverSleepUntil==0,"visible saver");
+        Console.WriteLine("PASS RC25 C# handoff checks: "+checks);
+#endif
+    }
+}
