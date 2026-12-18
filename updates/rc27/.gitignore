@@ -1,0 +1,4 @@
+*.exe
+Trace27.cs
+__pycache__/
+*.zip
