@@ -24,3 +24,16 @@ const test=template.replace('// INSERT_HOST',()=>traced).replace('// INSERT_PREV
     .replace('// INSERT_IDLE',()=>read('IdleChecks.cs.inc'));
 fs.writeFileSync('Trace27.cs',test);
 console.log('PASS guarded source transformation and replay generation');
+// Substitute the snapshot source, not the decision to query it.
+const production=patch.power(power);
+const start=production.indexOf('void ReadInitialLock(){');
+const end=production.indexOf('\n    }',start);
+assert(start>0 && end>start);
+const wts=production.slice(0,start)+
+    'internal int TestSnapshot,TestReads;\n'+
+    '    internal bool TestSuspended {set{sleeping=value;}}\n'+
+    '    void ReadInitialLock(){\n'+
+    '        TestReads++;if(TestSnapshot<0)return;\n'+
+    '        locked=TestSnapshot==2;disconnected=TestSnapshot==1;'+
+    production.slice(end);
+fs.writeFileSync('PowerFixture27.cs',wts);

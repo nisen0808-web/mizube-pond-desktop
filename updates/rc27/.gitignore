@@ -1,4 +1,5 @@
 *.exe
 Trace27.cs
+PowerFixture27.cs
 __pycache__/
 *.zip

@@ -42,8 +42,66 @@ static class HostSmoke27 {
             return elapsed;
         }finally{Marshal.FreeHGlobal(msg);}
     }
+    static int Handles(Process process){process.Refresh();return process.HandleCount;}
+    static void RequireClosed(string name){
+        EventWaitHandle leaked;
+        if(!EventWaitHandle.TryOpenExisting(name,out leaked))return;
+        leaked.Dispose();
+        throw new Exception("stale named event "+name);
+    }
+    static void ExerciseLeaseCycles(){
+        // Call the real state transitions directly with Stop pre-signalled
+        // to avoid 5,000 seconds of sleeps. No Runner.Step or renderer in
+        // this accelerated test. The separate timed test covers real Step.
+        string key=@"Local\Mizube.DarkStress."+Guid.NewGuid().ToString("N");
+        using(var self=Process.GetCurrentProcess())
+        using(var stop=new EventWaitHandle(true,EventResetMode.ManualReset,key+".stop"))
+        using(var menu=new EventWaitHandle(false,EventResetMode.AutoReset,key+".menu"))
+        using(var run=New("Host+Runner",false,stop,menu))
+        using(var desk=New("SaverLease",key)){
+            object power=FormatterServices.GetUninitializedObject(asm.GetType("DesktopPower",true));
+            GC.SuppressFinalize(power);
+            Set(power,"registered",true);Set(power,"displayToken",new IntPtr(1));
+            try{
+                Set(run,"power",power);Set(run,"desktopLease",desk);
+                Check((bool)Call(desk,"TryDrawing"),"no initial drawing");
+                int baseline=0,peak=0;
+                for(int i=0;i<1050;i++){
+                    if(i==50){baseline=Handles(self);peak=baseline;}
+                    double now=i+1;
+                    Call(power,"Display",0);Call(power,"Survey");
+                    Check((bool)Call(run,"HoldDark27",now),"idle entry");
+                    RequireClosed(key+".drawing");
+                    using(var saver=New("SaverLease",key)){
+                        Check((bool)Call(saver,"TrySaver"),"saver refused");
+                        if((i&1)==0){
+                            Call(power,"Display",1);Call(power,"Survey");
+                            Check(!(bool)Call(run,"HoldDark27",now+.01),"wake");
+                            Check((bool)Call(run,"YieldToSaver",now+.01),"early reacquisition");
+                            RequireClosed(key+".drawing");
+                        }
+                    }
+                    RequireClosed(key+".saver");
+                    if((i&1)==1){
+                        Call(power,"Display",1);Call(power,"Survey");
+                        Check(!(bool)Call(run,"HoldDark27",now+.32),"late wake");
+                    }
+                    Check(!(bool)Call(run,"YieldToSaver",now+.35) &&
+                          (bool)Call(desk,"DrawingPresent"),"drawing not restored");
+                    if(i>=50 && (i+1)%25==0)peak=Math.Max(peak,Handles(self));
+                }
+                int final=Handles(self);
+                Check(final<=baseline+8 && peak<=baseline+8,"unexpected process handle growth");
+                Console.WriteLine("PASS 1000 real lease cycles after 50 warmups: handles start={0} peak={1} end={2} delta={3}",
+                    baseline,peak,final,final-baseline);
+            }finally{Set(run,"power",null);Set(run,"desktopLease",null);}
+        }
+        foreach(string suffix in new[]{".stop",".menu",".drawing",".saver"})RequireClosed(key+suffix);
+        Console.WriteLine("PASS all four private Windows event names closed");
+    }
     [STAThread] static void Main(){
         asm=Assembly.LoadFrom("Mizube.exe");
+        ExerciseLeaseCycles();
         string key=@"Local\Mizube.Idle27."+Guid.NewGuid().ToString("N");
         using(var stop=new EventWaitHandle(false,EventResetMode.ManualReset))
         using(var menu=new EventWaitHandle(false,EventResetMode.AutoReset))
