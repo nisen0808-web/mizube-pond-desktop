@@ -113,7 +113,11 @@ static class NativeRegion30 {
             bool expected=!shaped || op=="top-pixel" || op=="last-pixel";
             bool mostly,any;
             bool full=scan(anchor,area,true,true,out mostly,out any);
-            Check(!full && !mostly && any==expected,"short scan "+op+" got "+any);
+            // The uncut 160x96 control completely covers our 80x56 work
+            // rectangle. Cutting the hole removes that coverage even when
+            // one pixel still triggers the application rule.
+            Check(full==(!shaped) && !mostly && any==expected,
+                  "short scan "+op+" app="+any+" full="+full+" mostly="+mostly);
             if(shaped){
                 bool deep;
                 Check(!scan(anchor,area,true,false,out mostly,out deep) && !mostly && deep==expected,"full scan "+op);
@@ -129,7 +133,7 @@ static class NativeRegion30 {
                 Check(hold(6,any,false) && !hold(6.25,any,false),"second clear");
                 data=Stress(scan,anchor,area);
             }
-            Console.WriteLine("OK "+op+" app="+any+data);
+            Console.WriteLine("OK "+op+" app="+any+" full="+full+data);
         }
     }
     static bool RunStep(Process child,EventWaitHandle step,string op){
