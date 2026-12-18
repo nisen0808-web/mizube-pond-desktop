@@ -9,7 +9,7 @@ sealed class HandoffTrace {
         internal bool TryDrawing(){return owns=!blocked && !present;}
         internal void LeaveDrawing(){owns=false;}
     }
-    class Worker {internal bool Busy;internal bool Pending {get{return Busy;}}}
+    class Worker {internal bool Busy,Ready=false;internal bool Pending {get{return Busy || Ready;}}}
     class Scene {internal bool Parked, PoolLoading, WindowDecodePending=false;}
     class Display {
         internal bool Hidden, Changed;
@@ -87,6 +87,9 @@ sealed class HandoffTrace {
         if(count<100)throw new Exception("insufficient completed intervals");
         Console.WriteLine("PASS scheduled steps=100000 completed intervals="+count);
     }
+    static HandoffTrace Reclaimed(){
+        var q=Dark();q.Tick(1,false,true);return q;
+    }
     static void Main(){
         var r=Dark();
         r.Tick(5,false,true);
@@ -110,6 +113,20 @@ sealed class HandoffTrace {
         Check(r.releases==1 && r.yielding,"saver left active");
         r=Dark();r.Tick(2,false,true);r.renderer.PoolLoading=true;r.Tick(4,true,true);
         Check(r.detaches==2 && !r.renderer.PoolLoading,"partial restore not discarded");
+        r=Reclaimed();r.replacement.Ready=true;r.Tick(4,true,true);
+        Check(r.detaches==2 && r.saverSleepUntil==30,"pending candidate skipped");
+        r=Reclaimed();r.layer=new object();r.Tick(4,true,true);
+        Check(r.detaches==2 && r.layer==null,"reattached window skipped");
+        r=Reclaimed();r.waking=true;r.Tick(4,true,true);
+        Check(r.detaches==2,"waking device skipped");
+        r=Reclaimed();r.renderer.Parked=false;r.Tick(4,true,true);
+        Check(r.detaches==2 && r.renderer.Parked,"unparked device skipped");
+        r=Reclaimed();r.Tick(5,true,false);
+        Check(r.detaches==2 && r.saverSleepUntil==0,"wake with saver did not reset");
+        r=Reclaimed();r.replacement.Busy=true;r.Tick(5,true,true);
+        Check(r.detaches==2 && r.desktopLease.owns,"busy worker gave away drawing");
+        r.replacement.Busy=false;r.Tick(6,true,true);
+        Check(!r.desktopLease.owns && r.saverSleepUntil==30,"late lease release");
         r=Dark();r.Tick(2,false,true);r.waking=true;r.Tick(30,false,true);
         Check(r.releases==0,"release during refill");
         r.waking=false;r.Tick(30.25,false,true);Check(r.releases==1,"refill ended");

@@ -30,6 +30,16 @@ jobs:
             Copy-Item -LiteralPath $_ -Destination patch
           }
           Copy-Item -LiteralPath desktop/src/DesktopPower.cs -Destination patch
+          if ((Get-ChildItem -LiteralPath patch -Filter '*.exe').Count -ne 0) { throw 'Unexpected binary' }
+          Copy-Item -LiteralPath patch -Destination isolated -Recurse
+          $patchDir = (Resolve-Path -LiteralPath isolated).Path
+          Push-Location $patchDir
+          try {
+            & .\Verify.cmd
+            if ($LASTEXITCODE -ne 0) { throw 'Standalone verification failed' }
+          } finally {
+            Pop-Location
+          }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: Mizube_RC25_Source_Patch
