@@ -20,6 +20,7 @@ internal sealed class PerformanceLog {
     double lastRate;
     static int pending;
     internal volatile bool Failed;
+    internal string Detail42=String.Empty;
     internal static bool Writing { get{return Volatile.Read(ref pending)!=0;} }
     int failures;
     double previousCpu,previousTime;
@@ -65,7 +66,7 @@ internal sealed class PerformanceLog {
         if(duration<30)return;
         bool interrupted=duration>45;
         string frames=String.Join(",",Number(duration),interrupted?"gap":mixed?"mixed":state,
-            mode,w.ToString(),h.ToString(),Number(fps),
+            mode+Detail42,w.ToString(),h.ToString(),Number(fps),
             interrupted?"NA":Number(count/duration),interrupted?"NA":Percentile(),
             interrupted || gaps==0?"NA":Number(max));
         start=now;count=gaps=0;max=0;mixed=false;

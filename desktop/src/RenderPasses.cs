@@ -125,6 +125,9 @@ public sealed unsafe partial class Renderer {
     }
     // Cache the world-space sky, not the moving water. Key on scene time,
     // including seeks and wraps, rather than on number of rendered frames.
+#if PROBE41
+    internal int SkyDraws39;
+#endif
     void UpdateSky(double seconds){
         if(!efficient || Software)return;
         ConfigureSky();
@@ -139,16 +142,21 @@ public sealed unsafe partial class Renderer {
         SelectPixel(skyProgram);
         // Reuse the precomputed future frame on forward playback. Rebuild
         // both endpoints after a seek, resize or discontinuity.
-        if(skyTick>=0 && tick==(skyTick+1)%ticks){
+        bool reverse39=skyTick>=0 && skyTick==(tick+1)%ticks;
+        if(reverse39 || (skyTick>=0 && tick==(skyTick+1)%ticks)){
             IP tmp=skyView;skyView=nextSkyView;nextSkyView=tmp;
             tmp=skyTarget;skyTarget=nextSkyTarget;nextSkyTarget=tmp;
         }else RenderSky(tick,skyTarget,skyView);
-        RenderSky((tick+1)%ticks,nextSkyTarget,nextSkyView);
+        if(reverse39)RenderSky(tick,skyTarget,skyView);
+        else RenderSky((tick+1)%ticks,nextSkyTarget,nextSkyView);
         IP* pair=stackalloc IP[2];pair[0]=skyView;pair[1]=nextSkyView;
         bind(context,8,2,pair);
         skyTick=tick;
     }
     void RenderSky(int tick,IP target,IP view){
+#if PROBE41
+        SkyDraws39++;
+#endif
         Target(target,skyWidth,skyHeight);
         float* p=stackalloc float[36];
         for(int i=0;i<36;i++)p[i]=0;
@@ -165,3 +173,4 @@ public sealed unsafe partial class Renderer {
         Drop(ref skyProgram);Drop(ref pup);Drop(ref swim);Drop(ref shore);Drop(ref train);
     }
 }
+// Mizube RC41

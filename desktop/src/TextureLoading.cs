@@ -7,6 +7,85 @@ using System.Threading.Tasks;
 using System.Collections.Generic;
 using IP=System.IntPtr;
 public sealed unsafe partial class Renderer {
+    // Short chains are for the ordinary texture path at 7680 x 2160 only.
+    // Only include resources with explicit LOD bounds in Scene.hlsl. WARP
+    // also has a sprite-based train path with implicit gradients.
+    bool nativeOrdinary32;
+    readonly List<string> shortChains32=new List<string>();
+    int Levels32(string id){
+        if(!nativeOrdinary32)return 0;
+        switch(id){
+            case "train0": case "train1": case "train2": case "train3":
+                return Software?0:NativeLevels(id);
+            case "matte": case "plate": case "skyline": case "atmos":
+            case "fuji": case "horizon": case "banks": case "scuds":
+            case "mirror0": case "mirror1": case "mirror2": case "mirror3":
+                return NativeLevels(id);
+            default:return 0;
+        }
+    }
+    void Store32(Decoded d){
+        int levels=Levels32(d.id);
+        // Never shorten a remapped atlas or bypass an optional compressed asset.
+        // The explicit allowlist above is disjoint from the BC7 candidates.
+        if(d.plan!=null)levels=0;
+        IP view=levels==0?UploadOptional(d.id,d.data):Upload(d.data,levels);
+        try{textures.Add(d.id,view);}
+        catch{Drop(ref view);throw;}
+        if(levels!=0)shortChains32.Add(d.id);
+        if(d.plan!=null)croppedCells.Add(d.id,d.plan);
+    }
+
+    // ID3D11View::GetResource returns an owned reference. Copy only mip 0
+    // while the old view is still valid. Rebuild lower levels on the GPU.
+    delegate void GetResource32(IP view,out IP resource);
+    delegate void Describe32(IP texture,out Tex desc);
+    delegate void CopyRegion32(IP ctx,IP dst,uint dstSub,uint x,uint y,uint z,IP src,uint srcSub,IP box);
+    IP FullView32(IP original){
+        IP source=Nil,image=Nil,view=Nil;
+        try{
+            Method<GetResource32>(original,7)(original,out source);
+            Tex desc;
+            Method<Describe32>(source,10)(source,out desc);
+            if(desc.fmt!=87 || desc.samples!=1 || desc.array!=1 || desc.usage!=0)
+                throw new InvalidOperationException("Expected an ordinary BGRA image");
+            desc.levels=0;desc.bind=40;desc.misc=1;
+            Check(Method<Create>(device,5)(device,&desc,null,out image),"Restore mip chain");
+            Method<CopyRegion32>(context,46)(context,image,0,0,0,0,source,0,Nil);
+            Check(Method<NewView>(device,7)(device,image,Nil,out view),"Restore texture view");
+            makeMips(context,view);
+            IP result=view;view=Nil;
+            return result;
+        }finally{Drop(ref view);Drop(ref image);Drop(ref source);}
+    }
+    void EnsureScale32(int w,int h){
+        if(!nativeOrdinary32 || (w==7680 && h==2160))return;
+        if(shortChains32.Count!=0){
+            IP* empty=stackalloc IP[8];
+            for(int i=0;i<8;i++)empty[i]=Nil;
+            bind(context,0,8,empty);last=Nil;
+            try{
+                // Commit one texture at a time. A failed allocation leaves
+                // the current old view owned and the remaining work retryable.
+                while(shortChains32.Count!=0){
+                    int i=shortChains32.Count-1;
+                    string id=shortChains32[i];
+                    IP old=textures[id];
+                    IP replacement=FullView32(old);
+                    textures[id]=replacement;
+                    shortChains32.RemoveAt(i);
+                    Drop(ref old);
+                }
+            }finally{BindScene();}
+        }
+        nativeOrdinary32=false;
+    }
+    void DropSky32(){
+        if(skyView!=Nil)UnbindSky();
+        FreeSky();
+        skyScreenWidth=skyScreenHeight=0;
+        skyTick=-1;
+    }
     sealed class Decoded : IDisposable {
         Stream stream;
         Bitmap pixels;
@@ -53,6 +132,36 @@ public sealed unsafe partial class Renderer {
             if(stream!=null)stream.Dispose();
         }
     }
+    // Budget the raw BGRA planes only. Driver, bitmap and atlas scratch
+    // allocations are separate. Decode an oversized sheet by itself.
+    const long DecodeBudget31=80L*1024*1024;
+    static long Plane31(byte[] h){
+        if(h.Length!=24 || h[0]!=137 || h[1]!=80 || h[2]!=78 || h[3]!=71 ||
+           h[4]!=13 || h[5]!=10 || h[6]!=26 || h[7]!=10 ||
+           h[8]!=0 || h[9]!=0 || h[10]!=0 || h[11]!=13 ||
+           h[12]!=73 || h[13]!=72 || h[14]!=68 || h[15]!=82)throw new InvalidDataException("PNG IHDR");
+        int w=h[16]<<24 | h[17]<<16 | h[18]<<8 | h[19];
+        int t=h[20]<<24 | h[21]<<16 | h[22]<<8 | h[23];
+        if(w<1 || w>16384 || t<1 || t>16384)throw new InvalidDataException("PNG dimensions");
+        return 4L*w*t;
+    }
+    static long[] RawSizes31(Assembly a,List<string> names,Func<bool> cancelled){
+        var sizes=new long[names.Count];
+        for(int i=0;i<names.Count;i++){
+            if(cancelled!=null && cancelled())throw new OperationCanceledException();
+            using(var stream=a.GetManifestResourceStream(names[i])){
+                if(stream==null)throw new InvalidDataException(names[i]);
+                using(var r=new BinaryReader(stream))sizes[i]=Plane31(r.ReadBytes(24));
+            }
+        }
+        return sizes;
+    }
+    static int BatchCount31(long[] sizes,int start,int max){
+        long total=sizes[start];int n=1;
+        while(n<max && start+n<sizes.Length && total+sizes[start+n]<=DecodeBudget31)
+            total+=sizes[start+n++];
+        return n;
+    }
     void LoadTextures(Func<bool> cancelled,bool preferTiles){
         var assembly=Assembly.GetExecutingAssembly();
         var names=new List<string>();
@@ -60,22 +169,26 @@ public sealed unsafe partial class Renderer {
             if(n!="SaverPreview.png" && n.EndsWith(".png",StringComparison.Ordinal))names.Add(n);
         if(preferTiles){
             TryTiles(names,cancelled);
-            if(tiles!=null)return;
+            if(tiles!=null){nativeOrdinary32=false;return;}
         }
         // Bound simultaneous decodes; only the owning thread touches D3D.
         int max=Math.Max(1,Math.Min(3,Environment.ProcessorCount));
-        for(int start=0;start<names.Count;start+=max){
+        long[] sizes31=RawSizes31(assembly,names,cancelled);
+        int count31=1;
+        for(int start=0;start<names.Count;start+=count31){
             if(cancelled!=null && cancelled())throw new OperationCanceledException();
-            var batch=new Decoded[Math.Min(max,names.Count-start)];
+            count31=BatchCount31(sizes31,start,max);
+            var batch=new Decoded[count31];
             try{
                 Parallel.For(0,batch.Length,delegate(int index){
                     var d=batch[index]=new Decoded();
                     d.ReadImage(assembly,names[start+index],efficient);
                 });
-                foreach(var d in batch){
+                // Dispose immediately after D3D has copied this image. The
+                // outer finally owns only the unconsumed slots on failure.
+                for(int i=0;i<batch.Length;i++){
                     if(cancelled!=null && cancelled())throw new OperationCanceledException();
-                    textures.Add(d.id,UploadOptional(d.id,d.data));
-                    if(d.plan!=null)croppedCells.Add(d.id,d.plan);
+                    using(var d=batch[i]){batch[i]=null;Store32(d);}
                 }
             }finally{foreach(var d in batch)if(d!=null)d.Dispose();}
         }
@@ -116,15 +229,17 @@ public sealed unsafe partial class Renderer {
             if(queued>=(tiled?TileBatch:BatchBytes)){flush(ctx);queued=0;}
         }
     }
-    IP Upload(BitmapData data){
-        Tex t=new Tex{w=data.Width,h=data.Height,levels=0,array=1,fmt=87,samples=1,bind=40,misc=1};
+    IP Upload(BitmapData data){return Upload(data,0);}
+    IP Upload(BitmapData data,int levels){
+        Tex t=new Tex{w=data.Width,h=data.Height,levels=levels,array=1,fmt=87,samples=1,bind=levels==1?8:40,misc=levels==1?0:1};
         IP image=Nil,view=Nil;
         try{
             Check(Method<Create>(device,5)(device,&t,null,out image),"Texture "+t.w+"x"+t.h);
             UploadPixels(image,data);
             Check(Method<NewView>(device,7)(device,image,Nil,out view),"Texture resource");
-            makeMips(context,view);
-            return view;
-        }finally{Drop(ref image);}
+            if(levels!=1)makeMips(context,view);
+            IP result=view;view=Nil;
+            return result;
+        }finally{Drop(ref view);Drop(ref image);}
     }
 }

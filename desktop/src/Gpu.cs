@@ -54,10 +54,206 @@ public sealed unsafe partial class Renderer : IDisposable {
     Dictionary<string,IP> textures=new Dictionary<string,IP>(StringComparer.Ordinal);
     Bind bind; Update update; Issue issue; Present submit; SetBlend setBlend;
     internal int SyncInterval=1;
+    // A lazy timer observes an in-flight window draw, even when the rendering
+    // thread cannot return from a driver call. No device or HWND references.
+    internal sealed class FrameWatch38 : IDisposable {
+        readonly object gate=new object();
+        System.Threading.Timer timer;
+        bool armed,inside,noticed,closed;
+        int stage,incidents,reason;
+        double since,peak,phaseStart,longest;
+        int slowest;
+        internal int Count {get{lock(gate)return incidents;}}
+        internal string Detail {
+            get{
+                lock(gate){
+                    if(incidents==0)return "";
+                    string where=reason==1?"draw":reason==2?"submit":reason==3?"output":"dwm";
+                    return "-stall"+incidents+"-"+where+"-"+(long)(peak*1000)+"ms";
+                }
+            }
+        }
+        void Check(double now){
+            if(!inside || now-since<5)return;
+            if(!noticed){incidents++;noticed=true;}
+            if(now-since>peak){peak=now-since;reason=now-phaseStart>=longest?stage:slowest;}
+        }
+        void Inspect(object ignored){
+            lock(gate){
+                if(closed)return;
+                if(!inside){armed=false;return;}
+                double now=Now35();
+                Check(now);
+                int due=noticed?1000:Math.Max(1,(int)Math.Ceiling((since+5-now)*1000));
+                timer.Change(due,-1);
+            }
+        }
+        internal void Begin(){
+            lock(gate){
+                if(closed)return;
+                since=phaseStart=Now35();longest=0;inside=true;noticed=false;slowest=stage=1;
+                if(armed)return;
+                if(timer==null)timer=new System.Threading.Timer(Inspect,null,5000,-1);
+                else timer.Change(5000,-1);
+                armed=true;
+            }
+        }
+        internal void Stage(int value){
+            lock(gate){
+                if(!inside)return;
+                double now=Now35();Check(now);
+                if(now-phaseStart>longest){longest=now-phaseStart;slowest=stage;}
+                phaseStart=now;stage=value;
+            }
+        }
+        internal void End(){
+            lock(gate){Check(Now35());inside=false;}
+        }
+        public void Dispose(){
+            lock(gate){
+                closed=true;inside=false;
+                if(timer!=null){timer.Dispose();timer=null;}
+            }
+        }
+    }
+    readonly FrameWatch38 watch38=new FrameWatch38();
+    internal string Stall38 {get{return watch38.Detail;}}
+    internal long Presented38 {get;private set;}
     long lastWaitTick;
+    // Absolute deadlines still pace the host when a failing primary
+    // compositor temporarily stops providing a useful timing signal.
+    internal struct FlushGuard35 {
+        int strikes,level;
+        double due;
+        internal bool Cooling(double now){return now<due;}
+        internal bool Record(double now,double elapsed,double period,bool ok){
+            if(ok && elapsed<=Math.Max(.050,3*period)){
+                this=new FlushGuard35();
+                return true;
+            }
+            if(ok && ++strikes<3)return false;
+            strikes=0;
+            due=now+.25*(1<<level);
+            level=Math.Min(3,level+1);
+            return false;
+        }
+    }
+    FlushGuard35 guard35;
+    double expected35;
+    static double Now35(){return (double)System.Diagnostics.Stopwatch.GetTimestamp()/System.Diagnostics.Stopwatch.Frequency;}
+    internal bool Cooling35 {get{return SelectedOutput==null && guard35.Cooling(Now35());}}
+    internal double PresentSeconds35 {get;private set;}
+    internal long Attempts35,Failures35,Skipped35;
+    internal void InheritPlan35(Renderer prior){
+        SyncInterval=prior.SyncInterval;
+        lastWaitTick=prior.lastWaitTick;
+        expected35=prior.expected35;
+    }
+    void ResetTiming35(){
+        guard35=new FlushGuard35();expected35=0;lastWaitTick=0;
+        CompositorSynced=false;CompositorWait=0;PresentSeconds35=0;
+    }
+#if PROBE37
+    internal static Func<int> InjectFlush35;
+#endif
+    void PrimaryWait35(){
+        double start=Now35();
+        if(guard35.Cooling(start)){Skipped35++;return;}
+        int waited=0;
+        bool ok=true;
+        double end;
+        do{
+            Attempts35++;
+#if PROBE37
+            int result=InjectFlush35==null?DwmFlush():InjectFlush35();
+#else
+            int result=DwmFlush();
+#endif
+            end=Now35();
+            if(result!=0){Failures35++;ok=false;break;}
+            waited++;
+            if(waited>=SyncInterval || (lastWaitTick!=0 && System.Diagnostics.Stopwatch.GetTimestamp()>=lastWaitTick))break;
+            // Never compound a stall by issuing several extra waits.
+            if(end-start>Math.Max(.050,3*expected35))break;
+        }while(true);
+        CompositorWait=end-start;
+        CompositorSynced=guard35.Record(end,CompositorWait,expected35,ok);
+    }
+    // Off-thread, bounded to one outstanding process query. A monitor owns
+    // no device reference. Discard it on a new surface or after parking.
+    internal sealed class Budget36 {
+        const long Growth=256L*1024*1024;
+        static int busy;
+        internal readonly Growth45 trend=new Growth45();
+        long baseline=-1;
+        int streak;
+        double next,previous,started;
+        long expires;
+        internal bool Raised(double now){
+            return now<System.Threading.Interlocked.Read(ref expires)/1000.0;
+        }
+        internal void Observe(double now,bool ok,long dedicated,long shared){
+            if(!ok || dedicated<0 || shared<0 || dedicated>long.MaxValue-shared ||
+               (previous>0 && (now<=previous || now-previous>75))){
+                baseline=-1;streak=0;previous=0;
+                System.Threading.Interlocked.Exchange(ref expires,0);
+                return;
+            }
+            previous=now;
+            long total=dedicated+shared;
+            if(baseline<0)baseline=total;
+            if(total-baseline>=Growth){
+                streak=Math.Min(3,streak+1);
+                if(streak==3)System.Threading.Interlocked.Exchange(ref expires,(long)((now+75)*1000));
+            }else{
+                streak=0;
+                System.Threading.Interlocked.Exchange(ref expires,0);
+            }
+        }
+        internal void Poll(double now){
+            if(next==0){next=now+30;return;}
+            if(now<next)return;
+            next=now+30;
+            if(System.Threading.Interlocked.CompareExchange(ref busy,1,0)!=0)return;
+            started=now;
+            bool queued=false;
+            try{queued=System.Threading.ThreadPool.QueueUserWorkItem(Read);}
+            catch(System.NotSupportedException){}
+            finally{if(!queued)System.Threading.Interlocked.Exchange(ref busy,0);}
+        }
+        void Read(object ignored){
+            long dedicated=0,shared=0,bytes=-1,handles=-1,threads=-1;
+            bool ok=false;
+            try{
+                using(var process=System.Diagnostics.Process.GetCurrentProcess()){
+                    bytes=process.PrivateMemorySize64;handles=process.HandleCount;
+                    threads=process.Threads.Count;
+                    ok=GpuMemorySample.TryRead(process.Id,out dedicated,out shared);
+                }
+            }catch(Exception){ok=false;}
+            finally{
+                double end=Now35();
+                try{
+                    bool recent=end-started<15;
+                    Observe(end,ok && recent,dedicated,shared);
+                    trend.Add(end,ok && recent?dedicated+shared:-1,recent?bytes:-1,recent?handles:-1,recent?threads:-1);
+                }finally{System.Threading.Interlocked.Exchange(ref busy,0);}
+            }
+        }
+    }
+    Budget36 watch36;
+    internal bool Pressure36 {get{return watch36!=null && (watch36.Raised(Now35()) || watch36.trend.Level(Now35())>=1);}}
+    internal bool Severe45 {get{return watch36!=null && watch36.trend.Level(Now35())>=2;}}
+    internal void Monitor36(){
+        if(Software || swap==Nil || Parked)return;
+        if(watch36==null)watch36=new Budget36();
+        watch36.Poll(Now35());
+    }
     // The first DwmFlush is always needed. On divided cadence a slow draw
     // may already have consumed one or more of the planned refresh periods.
     internal void PlanWait(double remaining,double refresh){
+        Monitor36();
+        expected35=refresh>0?Math.Max(1,SyncInterval)/refresh:0;
         lastWaitTick=SyncInterval>1 && refresh>0
             ? System.Diagnostics.Stopwatch.GetTimestamp()+
               (long)((remaining-.45/refresh)*System.Diagnostics.Stopwatch.Frequency):0;
@@ -86,23 +282,20 @@ public sealed unsafe partial class Renderer : IDisposable {
         // Give the frame to DWM immediately, then wait on the compositor's
         // clock. The host already has an absolute timer for the requested cap.
         CompositorSynced=false;OutputSynced=false;CompositorWait=0;
+        watch38.Stage(2);
+        double submitStart35=Now35();
         int rc=submit(chain,0,flags);
+        PresentSeconds35=Now35()-submitStart35;
 #if TEST
         if(TestPresentResult!=null)rc=TestPresentResult(rc);
 #endif
         Occluded=rc==StatusOccluded;
-        if(vsync!=0 && rc==0 && !WaitForOutput(SyncInterval)) {
-            long start=System.Diagnostics.Stopwatch.GetTimestamp();
-            int waited=0;
-            do{
-                if(DwmFlush()!=0)break;
-                waited++;
-                if(waited>=SyncInterval || (lastWaitTick!=0 && System.Diagnostics.Stopwatch.GetTimestamp()>=lastWaitTick)){
-                    CompositorSynced=true;
-                    break;
-                }
-            }while(true);
-            CompositorWait=(System.Diagnostics.Stopwatch.GetTimestamp()-start)/(double)System.Diagnostics.Stopwatch.Frequency;
+        if(rc==0){
+            Presented38++;
+            if(vsync!=0){
+                watch38.Stage(3);
+                if(!WaitForOutput(SyncInterval)){watch38.Stage(4);PrimaryWait35();}
+            }
         }
         lastWaitTick=0;
         return rc;
@@ -166,6 +359,7 @@ public sealed unsafe partial class Renderer : IDisposable {
             int* rd=stackalloc int[10];for(int i=0;i<10;i++)rd[i]=0;rd[0]=3;rd[1]=1;rd[6]=1;
             Check(Method<State>(d,22)(d,rd,out raster),"Rasterizer");
             nativeTiles=preferTiles && nativeTarget;
+            nativeOrdinary32=nativeTarget;
             LoadTextures(cancelled,preferTiles);
             Method<BindProgram>(c,11)(c,vs,Nil,0);
             SelectPixel(ps);
@@ -194,10 +388,12 @@ public sealed unsafe partial class Renderer : IDisposable {
     }
     public void Resize(int w,int h) {
         if(w<=0||h<=0||(w==width && h==height))return;
+        EnsureScale32(w,h);
         if(NeedsFullChains(w,h))RestoreFullChains();
         ResizeSurface(w,h);
     }
     void ResizeSurface(int w,int h){
+        watch36=null;ResetTiming35();
         if(rt!=Nil){
             Method<SetTargets>(context,33)(context,0,null,Nil);
             Drop(ref rt);Drop(ref screen);Drop(ref readback);
@@ -237,6 +433,7 @@ public sealed unsafe partial class Renderer : IDisposable {
         if(Parked || context==Nil)return;
         Parked=true;
         if(tiles!=null){
+            ReleaseOutput();
             Drop(ref readback);
             DropPool();
             return;
@@ -247,6 +444,7 @@ public sealed unsafe partial class Renderer : IDisposable {
     void ReleaseScene(){
         if(context!=Nil)Method<Reset>(context,110)(context);
         ReleaseOutput();
+        nativeOrdinary32=false;shortChains32.Clear();
         ReleasePasses();
         foreach(var pair in textures)Marshal.Release(pair.Value);textures.Clear();
         if(tiles!=null){tiles.Dispose();tiles=null;}
@@ -255,7 +453,9 @@ public sealed unsafe partial class Renderer : IDisposable {
     }
     public void Dispose(){
         ReleaseScene();
+        watch38.Dispose();
         Drop(ref rt);Drop(ref screen);Drop(ref swap);
         Drop(ref context);Drop(ref device);
     }
 }
+// Mizube RC41

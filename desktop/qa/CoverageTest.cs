@@ -129,7 +129,7 @@ class CoverageTest {
         var gate=runner.GetMethod("CanStopAtApp",BindingFlags.NonPublic|BindingFlags.Static);
         for(int i=0;i<16;i++){
             bool accept=(bool)gate.Invoke(null,new object[]{(i&1)!=0,(i&2)!=0,(i&4)!=0,(i&8)!=0});
-            Check(accept==(i==1),"first-frame, preference, menu and logging gates "+i);
+            Check(accept==((i&7)==1),"same short scan with diagnostics on/off "+i);
         }
         Rectangle area=new Rectangle(-7680,-20,7680,2088);
         Rectangle small=new Rectangle(-3,0,1,1);

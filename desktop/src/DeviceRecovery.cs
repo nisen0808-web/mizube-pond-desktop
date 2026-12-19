@@ -20,6 +20,9 @@ public sealed unsafe partial class Renderer {
     // targets that refer to the old window. Keep textures and shader bindings.
     internal void DetachWindow(){
         Method<SetTargets>(context,33)(context,0,null,Nil);
+        // Discard derived render targets, retaining the original artwork.
+        ReleaseOutput();
+        DropSky32();
         Drop(ref readback);Drop(ref rt);Drop(ref screen);Drop(ref swap);
         Method<Reset>(context,111)(context); // ID3D11DeviceContext::Flush
         submit=null; width=height=0; Occluded=false;
@@ -183,8 +186,8 @@ internal sealed class RendererChange {
         try{
             if(fresh.MatchesSettings){
                 fresh.AttachWindow(hwnd,width,height);
-                fresh.SyncInterval=original.SyncInterval;
                 fresh.SetOutput(original.SelectedOutput);
+                fresh.InheritPlan35(original);
                 if(CanContinue(ticket)){
                     fresh.Draw(sample,sky,true);
                     if(CanContinue(ticket) && fresh.DeviceHealthy){

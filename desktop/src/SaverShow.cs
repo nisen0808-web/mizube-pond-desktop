@@ -34,7 +34,32 @@ public static partial class Host {
         }
     }
 
+    // Keep the saver lease and still frame throughout recovery. Only one
+    // Prepare may be outstanding. Retry at 2/10/60 s, then probe once per five minutes while visible.
+    internal sealed class SaverRetry40 {
+        int failures;
+        bool hidden;
+        double due,stable=-1,last=-1;
+        internal void Visibility44(double now,bool dark){
+            if(dark){hidden=true;Break();return;}
+            if(hidden && failures>=4)due=Math.Min(due,now+2);
+            hidden=false;
+        }
+        internal bool Allowed(double now){return !hidden && now>=due;}
+        internal void Failed(double now){
+            failures=Math.Min(4,failures+1);stable=-1;
+            due=now+(failures==1?2:failures==2?10:failures==3?60:300);
+        }
+        internal void Presented(double now){
+            if(stable<0 || now-last>2 || now<last)stable=now;
+            last=now;
+            if(now-stable>=60){failures=0;due=0;}
+        }
+        internal void Break(){stable=-1;}
+        internal static double Period(int limit,bool pressure){return limit>0 || pressure?1.0/15:1.0/30;}
+    }
     sealed class SaverShow : IDisposable,IMessageFilter {
+        readonly SaverRetry40 retry40=new SaverRetry40();
         readonly SaverLease lease;
         readonly List<SaverWindow> masks=new List<SaverWindow>();
         readonly Clock clock=new Clock();
@@ -103,27 +128,35 @@ public static partial class Host {
                 power.Survey();poll=now+.5;
                 if(ExitInput(0x200,origin,Cursor.Position)){Exit();return;}
             }
+            retry40.Visibility44(now,power.Hidden);
             if(power.Hidden){clock.Wait(.2);return;}
             if(gpu==null){
-                if(!requested && !lease.DrawingPresent()){
+                if(!requested && retry40.Allowed(now) && !lease.DrawingPresent()){
                     requested=true;
-                    if(!ThreadPool.QueueUserWorkItem(Prepare))failed=true;
+                    try{if(!ThreadPool.QueueUserWorkItem(Prepare))failed=true;}
+                    catch(NotSupportedException){failed=true;}
                 }
                 bool still;
-                lock(gate){gpu=ready;ready=null;still=failed;}
-                if(gpu==null){clock.Wait(still?.2:.05);return;}
+                lock(gate){gpu=ready;ready=null;still=failed;failed=false;}
+                if(still && gpu==null){requested=false;retry40.Failed(now);}
+                if(gpu==null){clock.Wait(requested?.05:.5);return;}
+                if(quit || disposed)return;
                 try{
                     gpu.AttachWindow(main.Handle,main.ClientSize.Width,main.ClientSize.Height);
                     started=next=clock.Now;
+                    if(quit || disposed || power.Hidden)return;
                 }catch(Exception){Fallback();return;}
             }
             if(now<next){clock.Wait(Math.Min(.1,next-now));return;}
             try{
-                if(gpu.Occluded && !gpu.ProbeVisibility()){next=clock.Now+.25;return;}
+                if(gpu.Occluded && !gpu.ProbeVisibility()){retry40.Break();next=clock.Now+.25;return;}
                 double t=now-started;
+                gpu.Monitor36();
+                long submitted40=gpu.Presented38;
                 gpu.Draw(t%Renderer.MeadowPeriod,t%Renderer.SkyPeriod,false);
                 main.playing=!gpu.Occluded;
-                double period=power.Limit>0?1.0/15:1.0/30;
+                if(gpu.Presented38!=submitted40)retry40.Presented(clock.Now);else retry40.Break();
+                double period=SaverRetry40.Period(power.Limit,gpu.Pressure36);
                 next+=period;
                 double wake=clock.Now;
                 if(gpu.Occluded)next=wake+.25;
@@ -132,7 +165,8 @@ public static partial class Host {
         }
         void Fallback(){
             if(gpu!=null){gpu.Dispose();gpu=null;}
-            failed=true;main.playing=false;main.Invalidate();
+            requested=false;retry40.Failed(clock.Now);
+            main.playing=false;main.Invalidate();
         }
         public void Dispose(){
             Renderer discard;
@@ -146,3 +180,4 @@ public static partial class Host {
         }
     }
 }
+// Mizube RC41

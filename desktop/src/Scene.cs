@@ -4,6 +4,11 @@ public sealed unsafe partial class Renderer {
     const double Tau=Math.PI*2;
     public static bool Panorama;
     float phase,scaleX,scaleY,lod,wind,wingSide;
+    int viewWidth39=-1,viewHeight39=-1;
+    bool pano39;
+#if PROBE41
+    internal int ViewChanges39;
+#endif
     int layer;
     static double Smooth(double t){
         t=Math.Min(1,Math.Max(0,t));return t*t*(3-2*t);
@@ -20,7 +25,7 @@ public sealed unsafe partial class Renderer {
         }
         float* p=stackalloc float[36];
         p[0]=(float)x;p[1]=(float)y;p[2]=(float)width;p[3]=(float)height;
-        p[4]=(float)pivotX;p[5]=(float)pivotY;p[6]=(float)Math.Cos(angle);p[7]=(float)Math.Sin(angle);
+        p[4]=(float)pivotX;p[5]=(float)pivotY;if(angle==0){p[6]=1;p[7]=(float)angle;}else{p[6]=(float)Math.Cos(angle);p[7]=(float)Math.Sin(angle);}
         p[8]=(float)u;p[9]=(float)v;p[10]=(float)uw;p[11]=(float)vh;
         p[12]=layer==12?wingSide:phase;p[13]=(float)alpha;p[14]=layer;p[15]=Panorama?1f:0f;
         p[16]=layer==4?1:scaleX;p[17]=layer==4?1:scaleY;p[18]=lod;p[19]=layer>=6?dogValue:wind;
@@ -29,6 +34,10 @@ public sealed unsafe partial class Renderer {
         // The background and leaves do not use the character pose.
         if(layer==1 || layer==5){
             p[20]=skyLeft;p[21]=skyView==Nil?0:1/skySpan;p[22]=skyLod;p[23]=skyMix;
+        }
+        if(layer==4){
+            p[20]=Math.Max(0f,.5f*scaleX-2f/this.width);
+            p[21]=Math.Max(0f,.5f*scaleY-2f/this.height);
         }
         // Leaves and curtains use jointA for the second cell and mix.
         if(layer==5 || layer==21){
@@ -93,14 +102,28 @@ public sealed unsafe partial class Renderer {
         Draw(seconds,seconds,vsync);
     }
     public void Draw(double seconds,double skySeconds,bool vsync){
+        if(swap==Nil){Draw38(seconds,skySeconds,vsync);return;}
+        watch38.Begin();
+        try{Draw38(seconds,skySeconds,vsync);}
+        finally{watch38.End();}
+    }
+    void Draw38(double seconds,double skySeconds,bool vsync){
         if(Parked)throw new InvalidOperationException("Scene resources have been released.");
+        if(nativeOrdinary32 && (width!=7680 || height!=2160))EnsureScale32(width,height);
         double t=Math.Round((seconds%300+300)%300,9)%300;
-        double k=Panorama?Math.Min(width/15360.0,height/4320.0):Math.Max(width/15360.0,height/4320.0);
-        scaleX=(float)(k*15360/width);scaleY=(float)(k*4320/height);
-        // At twice the native scene size the dog's 1:1 face texture should
-        // be sampled at its original detail, not from the half-size mipmap.
-        double level=Math.Log(.5/k,2);
-        lod=(float)(level<0 ? Math.Max(-1,level) : Math.Max(0,level-.16));
+        bool viewPano39=Panorama;
+        if(viewWidth39!=width || viewHeight39!=height || pano39!=viewPano39){
+            double k=viewPano39?Math.Min(width/15360.0,height/4320.0):Math.Max(width/15360.0,height/4320.0);
+            scaleX=(float)(k*15360/width);scaleY=(float)(k*4320/height);
+            // At twice the native scene size the dog's 1:1 face texture should
+            // be sampled at its original detail, not from the half-size mipmap.
+            double level=Math.Log(.5/k,2);
+            lod=(float)(level<0 ? Math.Max(-1,level) : Math.Max(0,level-.16));
+            viewWidth39=width;viewHeight39=height;pano39=viewPano39;
+#if PROBE41
+            ViewChanges39++;
+#endif
+        }
         phase=(float)(Tau*(t/30.0%1.0));
         wind=(float)(((skySeconds%SkyPeriod+SkyPeriod)%SkyPeriod)/SkyPeriod);
         // Both the cache and the background fully replace their pixels.
@@ -123,3 +146,4 @@ public sealed unsafe partial class Renderer {
         if(swap!=Nil)Check(present(swap,vsync?1:0,0),"Present");
     }
 }
+// Mizube RC41

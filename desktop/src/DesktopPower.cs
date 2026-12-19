@@ -23,9 +23,33 @@ internal sealed class DesktopPower : NativeWindow, IDisposable {
     IntPtr displayToken;
     bool registered,locked,disconnected,off,sleeping;
     internal Action OnSuspend;
+    // Poll normally if either notification source failed registration.
+    // A session notification can be lost while the machine is suspended.
+    // Reuse the WTS state reader. Never clear a physical display blocker here.
+    internal void RecheckSession27(){
+        if(!off && !sleeping && (locked || disconnected))ReadInitialLock();
+    }
+    internal bool SaverSignalsReady26 {get{return registered && displayToken!=IntPtr.Zero;}}
     public bool Hidden {get{return locked || disconnected || off || sleeping;}}
     public bool Changed {get; private set;}
-    public int Limit {get; private set;}
+    // All reads and power notifications run on the desktop STA. Keep
+    // session/registration checks eager. Collapse only periodic battery reads
+    // while nobody needs a frame limit. Never retry a failed call per frame.
+    int limit29;
+    bool sampled29,limitDue29;
+    public int Limit {
+        get{
+            if(limitDue29)ReadLimit29();
+            return limit29;
+        }
+        private set{limit29=value;}
+    }
+    void ReadLimit29(){
+        limitDue29=false;
+        sampled29=true;
+        PowerStatus s;
+        if(GetSystemPowerStatus(out s))Limit=BatteryLimit(s.ac,s.saver);
+    }
     public static int BatteryLimit(byte ac,byte saver) {
         return saver==1 ? 30 : ac==0 ? 60 : 0;
     }
@@ -58,12 +82,13 @@ internal sealed class DesktopPower : NativeWindow, IDisposable {
         }finally{WTSFreeMemory(data);}
     }
     public void Survey(){
+        bool urgent29=Changed || !sampled29;
         Changed=false;
         bool refreshSession=!registered;
         if(refreshSession || displayToken==IntPtr.Zero)Register();
         if(refreshSession)ReadInitialLock();
-        PowerStatus s;
-        if(GetSystemPowerStatus(out s))Limit=BatteryLimit(s.ac,s.saver);
+        limitDue29=true;
+        if(urgent29)ReadLimit29();
     }
     // A suspend and its corresponding resume can both be dispatched before
     // Application.Idle runs. Freeze the clock on entry, but let the render

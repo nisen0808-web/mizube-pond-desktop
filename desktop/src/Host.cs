@@ -446,18 +446,64 @@ public static partial class Host
         SaverLease desktopLease;
         double leasePoll;
         bool yielding;
+        // Set only on a fresh, successful handoff. A failed attempt to
+        // reacquire the lease must not put the desktop into a long wait.
+        // A stopped renderer or empty desktop can release drawing
+        // while the display or session remains hidden.
+        // A parked surface can still own a swap chain. On return a
+        // saver may have appeared while the drawing lease was free.
+        bool parkedHandoff33;
+        bool ParkedIdle33(){
+            return renderer!=null && layer!=null && renderer.Parked &&
+                   !renderer.PoolLoading && releaseAt==0 && !waking && !replacement.Pending;
+        }
+        bool darkIdle27;
+        double sessionCheck27;
+        bool HoldDark27(double now){
+            if(!preview && desktopLease!=null && stop!=null && power!=null &&
+               power.Hidden && power.SaverSignalsReady26 && !power.Changed &&
+               ((renderer==null && layer==null) || ParkedIdle33()) && !waking && !replacement.Pending){
+                if(!darkIdle27){
+                    Suspend(true);
+                    desktopLease.LeaveDrawing();
+                    yielding=true;
+                    saverMayRest26=false;
+                    parkedHandoff33=layer!=null;
+                    darkIdle27=true;
+                    sessionCheck27=now+30;
+                }
+                // The normal Step entry tests the manual-reset stop event.
+                // WM_POWERBROADCAST and WTS notifications also interrupt this wait.
+                if(!SaverRest26.WaitDark27(stop))clock.Rest(.25);
+                return true;
+            }
+            if(darkIdle27){
+                if(desktopLease==null){clock.Rest(.25);return true;}
+                // Never restore based on the old ownership or poll deadline.
+                // Force the ordinary TryDrawing handshake on this very step.
+                darkIdle27=false;yielding=true;leasePoll=0;poll=0;windowPoll=0;
+            }
+            return false;
+        }
+        bool saverMayRest26;
         bool YieldToSaver(double now){
+            saverMayRest26=false;
             if(desktopLease==null)return false;
             if(now>=leasePoll){
                 leasePoll=now+.25;
                 if(desktopLease.SaverPresent()){
-                    if(!yielding){
+                    if(!yielding || (parkedHandoff33 && layer!=null)){
                         Suspend(true);
                         Release();
+                        parkedHandoff33=false;
                         yielding=true;
                     }
-                    if(!replacement.Busy)desktopLease.LeaveDrawing();
+                    if(!replacement.Busy){
+                        desktopLease.LeaveDrawing();
+                        saverMayRest26=true;
+                    }
                 }else if(yielding && !replacement.Busy && desktopLease.TryDrawing()){
+                    parkedHandoff33=false;
                     yielding=false;
                     poll=retry=0;
                     dirty=true;
@@ -466,6 +512,8 @@ public static partial class Host
             return yielding;
         }
         PerformanceLog recording;
+        readonly WindowEvents43 events43=new WindowEvents43();
+        readonly Cadence42 cadence42=new Cadence42();
         double samplePoll;
         void SamplePerformance(double now){
             if(recording.Failed){
@@ -473,7 +521,7 @@ public static partial class Host
                 if(tray!=null)tray.ShowBalloonTip(4000,Title,"未能写入性能记录，已停止采样。",ToolTipIcon.Warning);
                 return;
             }
-            string state=yielding?"saver":power!=null && power.Hidden?"sleep":waking?"loading":paused?"paused":
+            string state=darkIdle27?"sleep":yielding?"saver":power!=null && power.Hidden?"sleep":waking?"loading":paused?"paused":
                          renderer==null || layer==null?"loading":covered?"covered":windowPaused?"window":
                          renderer.Occluded?"occluded":mostlyCovered?"sliver":guard.Limit(now)>0?"throttled":"visible";
             string mode=renderer==null?"none":renderer.Parked?(RetainingWake?"retained":releaseAt>0?"interrupted":"parked"):renderer.Software?"warp":
@@ -481,9 +529,15 @@ public static partial class Host
             if(renderer!=null && !renderer.Parked){
                 if(renderer.UsesEfficientGraphics)mode+="-efficient";
                 if(renderer.Bc7Textures>0)mode+="-bc7";
+                if(renderer.Cooling35)mode+="-timer";
+                if(renderer.Pressure36)mode+="-memory";
+
+                if(renderer.Severe45)mode+="-growth";
+
             }
             int sync;
             double target=(state=="visible" || state=="sliver" || state=="throttled")?1/FramePeriod(now,out sync):0;
+            recording.Detail42=(renderer==null?"":renderer.Stall38)+"-gaps"+cadence42.Gaps+"-missed"+cadence42.Missed+"-burst"+cadence42.Longest;
             recording.Poll(now,state,mode,width,height,target);
         }
         string target,preferred;
@@ -497,7 +551,7 @@ public static partial class Host
         // recent refill justifies a longer grace period on the next switch.
         double ParkAfter(double now){
             return windowPaused && !paused && (power==null || !power.Hidden) &&
-                renderer.Pooled && now>=preferWarmUntil
+                (renderer.Pooled || renderer.Pressure36) && now>=preferWarmUntil
                 ? PoolParkDelay : ParkDelay;
         }
         bool waking;
@@ -572,7 +626,7 @@ public static partial class Host
             baseTime=now;
         }
         public void Toggle() {
-            FreezeAt(clock.Now); paused=!paused;dirty=true;
+            FreezeAt(clock.Now); paused=!paused;dirty=true;cadence42.Break();
             guard.Reset();
             if(recording!=null)recording.Break();
             if(paused)PauseReload();
@@ -788,7 +842,7 @@ public static partial class Host
             // needs an initial still. Never delay a retained device rebind.
             if(renderer==null && desk!=null && desk.Ready &&
                Covered(desk.iconRoot,s.WorkingArea,out mostlyCovered)){
-                covered=true;Suspend(true);retry=clock.Now+.25;return;
+                covered=true;Suspend(true);retry=clock.Now+WindowEvents43.Interval(pauseOnWindow,events43.Ready);return;
             }
             target=s.DeviceName;secondary=!s.Primary;pendingTiming=s;
             layer=new Surface(desk,s.Bounds);
@@ -833,6 +887,12 @@ public static partial class Host
                     }
                 }
             }
+            // Preserve the next coverage deadline and let Stop wake a covered desktop.
+            if(!preview && windowPaused && !needsStill && (power==null || !power.Hidden) && wait>0 && wait<=.25){
+                // An early GUI wake must not restart the entire poll interval.
+                if(layer!=null)wait=Remaining32(clock.Now,events43.Next(Math.Min(poll,windowPoll)),wait);
+                if(wait<=0 || SaverRest26.WaitIdle31(stop,(uint)Math.Ceiling(wait*1000)))return;
+            }
             clock.Rest(wait);
         }
         void Wake(){
@@ -876,7 +936,7 @@ public static partial class Host
         void Suspend(bool sleep) {
             if(sleep && (waking || !suspended))PauseReload();
             if(sleep==suspended)return;
-            FreezeAt(clock.Now);suspended=sleep;dirty=true;
+            FreezeAt(clock.Now);suspended=sleep;dirty=true;cadence42.Break();
             guard.Reset();
             if(recording!=null)recording.Break();
             next=0;
@@ -919,17 +979,26 @@ public static partial class Host
             if(resumeAfter==0)resumeAfter=now+.18;
             return now<resumeAfter;
         }
+        static double PollDeadline32(double now,double pollAt,double confirm,bool held){
+            return held && confirm>now ? Math.Min(pollAt,confirm):pollAt;
+        }
+        static double Remaining32(double now,double deadline,double wait){
+            return Math.Min(wait,Math.Max(0,deadline-now));
+        }
         void SurveyWindows(double now,bool surveyed){
-            if(preview || (!surveyed && now<windowPoll))return;
-            windowPoll=now+(pauseOnWindow?.25:.8);
+            if(preview)return;
+            bool event43=events43.Take(now);
+            if(!surveyed && !event43 && now<windowPoll)return;
+            windowPoll=now+WindowEvents43.Interval(pauseOnWindow,events43.Ready);
             bool any;
             bool menuOpen=menu!=null && menu.Visible;
             bool shortScan=CanStopAtApp(pauseOnWindow,needsStill,menuOpen,recording!=null);
             covered=ScanWindows(layer.desk.iconRoot,workArea,pauseOnWindow,shortScan,out mostlyCovered,out any);
             windowPaused=HoldForWindows(now,any,menuOpen);
+            windowPoll=PollDeadline32(now,windowPoll,resumeAfter,windowPaused);
         }
         static bool CanStopAtApp(bool enabled,bool still,bool menuOpen,bool logging){
-            return enabled && !still && !menuOpen && !logging;
+            return enabled && !still && !menuOpen; // Logging must not force a full scan.
         }
         // Keep checking display placement and the active output while paused.
         // Coalesce refresh-rate queries until a frame or the menu needs one.
@@ -941,9 +1010,10 @@ public static partial class Host
                 refresh=RefreshRate(display);hz=(int)Math.Round(refresh);
             }
             int limit=DesktopPower.EffectiveCap(cap,power==null?0:power.Limit);
-            if(!preview && adaptive)limit=TrainCap(position+Delta(now),limit);
+            if(!preview && adaptive)limit=Renderer.QuietCap31(position+Delta(now),limit,renderer!=null && renderer.UsesEfficientGraphics,refresh);
             if(mostlyCovered)limit=DesktopPower.EffectiveCap(limit,30);
             limit=DesktopPower.EffectiveCap(limit,guard.Limit(now));
+            if(renderer!=null && (renderer.Cooling35 || renderer.Severe45))limit=DesktopPower.EffectiveCap(limit,60);
             bool software=renderer!=null && renderer.Software;
             double period=evenCadence ? Cadence(refresh,limit,software,out sync)
                                       : FixedCadence(refresh,limit,software,out sync);
@@ -964,21 +1034,49 @@ public static partial class Host
                 if(recording!=null && now>=samplePoll){SamplePerformance(now);samplePoll=now+1;}
                 if(activate.WaitOne(0) && !yielding)ShowMenu();
             }
-            if(YieldToSaver(now)){clock.Rest(.25);return;}
+            // No periodic battery query is needed without a device on a
+            // subscribed desktop. Never suppress a delivered state change.
+            // Re-read session state only for a lingering lock/disconnect. This
+            // cannot infer a display-on event from battery information.
+            if(darkIdle27 && power!=null && power.Hidden && !power.Changed &&
+               now>=sessionCheck27){
+                sessionCheck27=now+30;
+                power.RecheckSession27();
+            }
+            bool dormant26=yielding && !preview &&
+                           ((layer==null && renderer==null) || (darkIdle27 && ParkedIdle33())) &&
+                           power!=null && power.SaverSignalsReady26;
+            bool surveyed26=false;
+            if(power!=null && (power.Changed || (!dormant26 && now>=powerPoll))){
+                if(power.Changed){
+                    poll=0;
+                    if(yielding)leasePoll=0;
+                }
+                power.Survey();powerPoll=now+.8;surveyed26=true;
+            }
+            if(!preview && power!=null)events43.Enable(!power.Hidden && !yielding && pauseOnWindow);
+            if(HoldDark27(now))return;
+            if(YieldToSaver(now)){
+                if(saverMayRest26 && !preview && renderer==null && layer==null &&
+                   power!=null && power.Hidden && power.SaverSignalsReady26 &&
+                   !power.Changed && !waking && !replacement.Pending &&
+                   SaverRest26.Wait(stop))return;
+                clock.Rest(.25);return;
+            }
+            // The saver just left. Refresh before any hidden/restore decision.
+            if(dormant26 && !surveyed26){
+                power.Survey();powerPoll=now+.8;
+                if(power.Hidden && HoldDark27(now))return;
+            }
             ExpireInterrupted(now);
-            if(power!=null) {
-                if(power.Changed || now>=powerPoll){
-                    if(power.Changed)poll=0;
-                    power.Survey();powerPoll=now+.8;
-                }
-                if(power.Hidden){
-                    if(releaseAt>0)PauseReload();
-                    Suspend(true);Hold(now,.25);return;
-                }
+            if(power!=null && power.Hidden){
+                if(releaseAt>0)PauseReload();
+                Suspend(true);Hold(now,.25);return;
             }
             if(!preview && layer==null) {
                 // No animation deadline while waiting for the first uncovered
                 // desktop. The message queue can still wake us immediately.
+                if(covered && renderer==null && events43.Take(now))retry=now;
                 if(now<retry && covered && renderer==null && !replacement.Busy){
                     clock.Rest(Math.Min(.25,retry-now));return;
                 }
@@ -1047,6 +1145,7 @@ public static partial class Host
             double sample=(position+dt)%Renderer.MeadowPeriod;
             if(preview)win.ShowTime(sample%300,paused);
             dirty=false;next+=period;
+            if(paused || ending)cadence42.Break();
             renderer.PlanWait(next-clock.Now,refresh);
             double drawStart=clock.Now;
             Renderer fresh=paused || ending ? null : replacement.TryFrame(renderer,now,
@@ -1060,7 +1159,10 @@ public static partial class Host
                 dirty=true;
             }
             if(!renderer.Occluded || power==null)needsStill=false;
-            if(recording!=null && !renderer.Occluded)recording.Frame(clock.Now);
+            if(!renderer.Occluded && !paused){
+                cadence42.Frame(clock.Now,period);
+                if(recording!=null)recording.Frame(clock.Now);
+            }else cadence42.Break();
             if(!dirty && !paused && !renderer.Occluded) {
                 bool waited=secondary?renderer.OutputSynced:renderer.CompositorSynced;
                 double wake=clock.Now;
@@ -1112,6 +1214,7 @@ public static partial class Host
                 try{using(var process=Process.GetCurrentProcess())process.PriorityClass=ProcessPriorityClass.BelowNormal;}
                 catch(Win32Exception){}catch(InvalidOperationException){}catch(UnauthorizedAccessException){}
                 BuildTray();
+                events43.Enable(true);
             }
             Application.Idle+=Idle;
             try{Application.Run(app);}finally{Application.Idle-=Idle;}
@@ -1120,6 +1223,7 @@ public static partial class Host
         }
         public void Dispose(){
             ending=true;
+            events43.Dispose();
             if(power!=null)power.Dispose();
             if(tray!=null){tray.Visible=false;tray.Dispose();}
             if(menu!=null)menu.Dispose();
@@ -1248,3 +1352,4 @@ public static partial class Host
         }finally{if(emblem!=null && !Object.ReferenceEquals(emblem,SystemIcons.Application))emblem.Dispose();}
     }
 }
+// Mizube RC41

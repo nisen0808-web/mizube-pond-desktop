@@ -21,22 +21,57 @@ public static partial class Host {
         return area.Width>0 && area.Height>0 && OpaqueCandidate(exStyle,cloaked) && frame.Contains(area);
     }
 
-    static bool DesktopOrShell(string type){
-        return String.IsNullOrEmpty(type) || type=="Progman" || type=="WorkerW" ||
-               type=="SHELLDLL_DefView" || type=="Shell_TrayWnd" || type=="Shell_SecondaryTrayWnd";
+    // Class names never escape the scanner. Compare the original 128-char
+    // Win32 buffer in place. No class, visibility or HWND survives a poll.
+    enum WindowKind28 { Shell, Popup, Ordinary }
+    [DllImport("user32.dll",EntryPoint="GetClassNameW",ExactSpelling=true)]
+    static extern unsafe int ReadClass28(IntPtr hwnd,char* text,int length);
+
+    static unsafe bool NameEquals28(char* text,int length,string match){
+        if(length!=match.Length)return false;
+        for(int i=0;i<length;i++)if(text[i]!=match[i])return false;
+        return true;
     }
-    // A visible application need not have focus or be opaque. Keep floating
-    // tools, menus, pass-through overlays and the desktop itself out of this rule.
-    static bool ApplicationIntersects(Rectangle area,Rectangle frame,int style,string type){
+    static unsafe WindowKind28 Kind28(char* text,int length){
+        if(length<=0 || NameEquals28(text,length,"Progman") || NameEquals28(text,length,"WorkerW") ||
+           NameEquals28(text,length,"SHELLDLL_DefView") || NameEquals28(text,length,"Shell_TrayWnd") ||
+           NameEquals28(text,length,"Shell_SecondaryTrayWnd"))return WindowKind28.Shell;
+        if(NameEquals28(text,length,"#32768") || NameEquals28(text,length,"tooltips_class32"))
+            return WindowKind28.Popup;
+        return WindowKind28.Ordinary;
+    }
+    static unsafe WindowKind28 ReadKind28(IntPtr hwnd){
+        // Keep stackalloc out of the 512-window enumeration loop.
+        const int capacity=128;
+        char* text=stackalloc char[capacity];
+        int length=ReadClass28(hwnd,text,capacity);
+        return length<capacity ? Kind28(text,length) : WindowKind28.Shell;
+    }
+    static unsafe WindowKind28 TextKind28(string type){
+        if(string.IsNullOrEmpty(type))return WindowKind28.Shell;
+        fixed(char* text=type)return Kind28(text,type.Length);
+    }
+    static bool DesktopOrShell(string type){return TextKind28(type)==WindowKind28.Shell;}
+    static bool AppStyle28(int style){
         const int ToolWindow=0x80,AppWindow=0x40000;
+        return (style&(NoActivate|Transparent))==0 && (style&(ToolWindow|AppWindow))!=ToolWindow;
+    }
+    static bool AppFrame28(Rectangle area,Rectangle frame,int style,WindowKind28 kind){
         return area.Width>0 && area.Height>0 && frame.Width>0 && frame.Height>0 &&
-               (style&(NoActivate|Transparent))==0 && !DesktopOrShell(type) &&
-               (style&(ToolWindow|AppWindow))!=ToolWindow &&
-               type!="#32768" && type!="tooltips_class32" && area.IntersectsWith(frame);
+               AppStyle28(style) && kind==WindowKind28.Ordinary && area.IntersectsWith(frame);
+    }
+    static bool ApplicationIntersects(Rectangle area,Rectangle frame,int style,string type){
+        return AppFrame28(area,frame,style,TextKind28(type));
+    }
+
+    // Only the identity of this process is invariant. Always recheck the
+    // owner of each external window; handles can be destroyed and reused.
+    static class LocalProcess29 {
+        internal static readonly uint Id=GetCurrentProcessId();
     }
     static bool ApplicationSurface(IntPtr h,int style){
         uint owner=Pid(h);
-        if(owner==0 || owner==GetCurrentProcessId())return false;
+        if(owner==0 || owner==LocalProcess29.Id)return false;
         uint key,flags;byte alpha;
         return (style&Layered)==0 || !GetLayeredWindowAttributes(h,out key,out alpha,out flags) ||
                (flags&2)==0 || alpha!=0;
@@ -50,6 +85,22 @@ public static partial class Host {
     // Remove each intersection as up to four disjoint strips. Overlap cannot
     // count twice and a one-pixel opening anywhere keeps the scene playing.
     const int MaxFragments=256;
+    // Only the storage is reused. A nested scan takes its own list. Return
+    // on all exit paths, including a short scan or a fragment-limit exit.
+    [ThreadStatic] static List<Rectangle> freeRegions28;
+    static List<Rectangle> RentRegions28(Rectangle area){
+        var parts=freeRegions28;
+        freeRegions28=null;
+        if(parts==null)parts=new List<Rectangle>(4);
+        parts.Add(area);
+        return parts;
+    }
+    static void ReturnRegions28(List<Rectangle> parts){
+        if(parts==null || parts.Capacity>MaxFragments*2)return;
+        parts.Clear();
+        freeRegions28=parts;
+    }
+
     static void SubtractFrame(List<Rectangle> visible,Rectangle frame){
         for(int i=visible.Count-1;i>=0;i--){
             Rectangle box=visible[i],cut=Rectangle.Intersect(box,frame);
@@ -96,53 +147,115 @@ public static partial class Host {
         covered=opaque && frame.Contains(area);
         if(covered || (stopAtApp && app))return true;
         if(!opaque || !area.IntersectsWith(frame))return false;
-        if(visible==null)visible=new List<Rectangle>(4){area};
+        if(visible==null)visible=RentRegions28(area);
         if(!IntersectsVisible(visible,frame))return false;
         SubtractFrame(visible,frame);
         covered=visible.Count==0;
         return covered || visible.Count>MaxFragments;
     }
+    [DllImport("gdi32.dll",EntryPoint="CreateRectRgn",ExactSpelling=true)]
+    static extern IntPtr NewRegion30(int l,int t,int r,int b);
+    [DllImport("user32.dll",EntryPoint="GetWindowRgn",ExactSpelling=true)]
+    static extern int CopyRegion30(IntPtr hwnd,IntPtr region);
+    [DllImport("gdi32.dll",EntryPoint="RectInRegion",ExactSpelling=true)]
+    static extern bool IntersectsRegion30(IntPtr region,ref RC rect);
+    [DllImport("gdi32.dll",EntryPoint="DeleteObject",ExactSpelling=true)]
+    static extern bool DeleteRegion30(IntPtr region);
+
+    // Called only for an otherwise eligible application with a nonempty
+    // complex bounding box overlapping this display. Never infer opacity here.
+    static bool ComplexHit30(IntPtr hwnd,int style,Rectangle area,Rectangle outer,
+                             Rectangle frame,RC bounds,ref IntPtr scratch){
+        const int LayoutRtl=0x00400000;
+        if((style&LayoutRtl)!=0)return true; // keep the previous mirrored-window rule
+        Rectangle clip=Rectangle.Intersect(area,frame);
+        // Windows region coordinates start at the window, not the client or
+        // DWM frame. Right and bottom are exclusive, including at display edges.
+        RC query=new RC{l=clip.Left-outer.Left,t=clip.Top-outer.Top,
+                        r=clip.Right-outer.Left,b=clip.Bottom-outer.Top};
+        if(query.l<=bounds.l && query.t<=bounds.t &&
+           query.r>=bounds.r && query.b>=bounds.b)return true;
+        if(scratch==Z){
+            scratch=NewRegion30(0,0,0,0);
+            if(scratch==Z)return true;
+        }
+        // Copy afresh for every HWND. An unsuccessful copy must never reuse
+        // another window's shape. Fall back to the prior bounding-box result.
+        int kind=CopyRegion30(hwnd,scratch);
+        if(kind==1)return false;
+        if(kind!=2 && kind!=3)return true;
+        return IntersectsRegion30(scratch,ref query);
+    }
+
     static bool ScanWindows(IntPtr anchor,Rectangle area,bool checkApps,bool stopAtApp,
                             out bool mostlyCovered,out bool hasApp){
         mostlyCovered=hasApp=false;
         if(anchor==Z || area.Width<=0 || area.Height<=0)return false;
         List<Rectangle> visible=null;
-        // Walk only siblings above the desktop icon host or preview form.
-        // Bound the walk like Follows in case the shell changes underneath us.
-        IntPtr h=anchor;
-        for(int n=0;n<512;n++){
-            h=GetWindow(h,3); // GW_HWNDPREV
-            if(h==Z || h==anchor)break;
-            if(!IsWindowVisible(h) || IsIconic(h))continue;
-            RC r;
-            if(!GetWindowRect(h,out r))continue;
-            Rectangle outer=Rectangle.FromLTRB(r.l,r.t,r.r,r.b);
-            if(!area.IntersectsWith(outer))continue;
-            int style=GetWindowLong(h,-20);
-            // Both the application and opaque-coverage rules exclude these styles.
-            if((style&(Transparent|NoActivate))!=0)continue;
-            bool opaque=OpaqueCandidate(style,false);
-            if(!opaque && (!checkApps || hasApp))continue;
-            string type=Class(h);
-            if(DesktopOrShell(type))continue;
-            int cloaked;
-            if(CloakState(h,14,out cloaked,4)!=0 || cloaked!=0)continue;
-            bool framed=WindowFrame(h,9,out r,16)==0;
-            // DWM bounds exclude the invisible resizing border on snapped windows.
-            Rectangle frame=framed?Rectangle.Intersect(outer,Rectangle.FromLTRB(r.l,r.t,r.r,r.b)):outer;
-            if(frame.Width<=0 || frame.Height<=0)continue;
-            int kind=GetWindowRgnBox(h,out r);
-            if(kind==1)continue; // NULLREGION
-            if(checkApps && !hasApp && ApplicationIntersects(area,frame,style,type) && ApplicationSurface(h,style)){
-                Rectangle shape=kind==0?frame:Rectangle.Intersect(frame,Rectangle.FromLTRB(
-                    outer.Left+r.l,outer.Top+r.t,outer.Left+r.r,outer.Top+r.b));
-                hasApp=shape.Width>0 && shape.Height>0 && area.IntersectsWith(shape);
+        IntPtr region30=Z;
+        bool appsOnly=false;
+        try{
+            // Walk only siblings above the desktop icon host or preview form.
+            // Bound the walk like Follows in case the shell changes underneath us.
+            IntPtr h=anchor;
+            for(int n=0;n<512;n++){
+                h=GetWindow(h,3); // GW_HWNDPREV
+                if(h==Z || h==anchor)break;
+                if(!IsWindowVisible(h) || IsIconic(h))continue;
+                RC r;
+                if(!GetWindowRect(h,out r))continue;
+                Rectangle outer=Rectangle.FromLTRB(r.l,r.t,r.r,r.b);
+                if(!area.IntersectsWith(outer))continue;
+                int style=GetWindowLong(h,-20);
+                // Both the application and opaque-coverage rules exclude these styles.
+                if((style&(Transparent|NoActivate))!=0)continue;
+                bool opaque=!appsOnly && OpaqueCandidate(style,false);
+                // A non-opaque window can affect only the any-app rule.
+                // Never discard opaque tools or menus: they can occlude pixels.
+                if(!opaque && (!checkApps || hasApp || !AppStyle28(style)))continue;
+                WindowKind28 type=ReadKind28(h);
+                if(type==WindowKind28.Shell)continue;
+                if(!opaque && type!=WindowKind28.Ordinary)continue;
+                int cloaked;
+                if(CloakState(h,14,out cloaked,4)!=0 || cloaked!=0)continue;
+                bool framed=WindowFrame(h,9,out r,16)==0;
+                // DWM bounds exclude the invisible resizing border on snapped windows.
+                Rectangle frame=framed?Rectangle.Intersect(outer,Rectangle.FromLTRB(r.l,r.t,r.r,r.b)):outer;
+                // The outer rectangle can cross a display solely because of
+                // an invisible resize border. Reject this before the region call.
+                if(frame.Width<=0 || frame.Height<=0 || !area.IntersectsWith(frame))continue;
+                int kind=GetWindowRgnBox(h,out r);
+                if(kind==1)continue; // NULLREGION
+                // Bounds are in window coordinates, relative to outer (not
+                // the DWM frame). Refine partial complex overlaps after the cheap checks.
+                if(checkApps && !hasApp && type==WindowKind28.Ordinary && AppStyle28(style)){
+                    if(kind==0)hasApp=ApplicationSurface(h,style);
+                    else{
+                        Rectangle shape=Rectangle.Intersect(frame,Rectangle.FromLTRB(
+                            outer.Left+r.l,outer.Top+r.t,outer.Left+r.r,outer.Top+r.b));
+                        hasApp=shape.Width>0 && shape.Height>0 && area.IntersectsWith(shape)
+                               && ApplicationSurface(h,style)
+                               && (kind!=3 || ComplexHit30(h,style,area,outer,frame,r,ref region30));
+                    }
+                }
+                if(appsOnly){
+                    if(hasApp)return false;
+                    continue;
+                }
+                bool solid=opaque && framed && RectangularWindow(kind,Rectangle.FromLTRB(r.l,r.t,r.r,r.b),outer.Size);
+                bool full;
+                if(ConsiderWindow(area,frame,solid,hasApp,stopAtApp,ref visible,out full)){
+                    if(full || hasApp || !checkApps)return full;
+                    // Fragment budget exhausted. Coverage is unknown. Stop cutting
+                    // rectangles, but a later ordinary window can still pause us.
+                    appsOnly=true;
+                }
             }
-            bool solid=opaque && framed && RectangularWindow(kind,Rectangle.FromLTRB(r.l,r.t,r.r,r.b),outer.Size);
-            bool full;
-            if(ConsiderWindow(area,frame,solid,hasApp,stopAtApp,ref visible,out full))return full;
+            mostlyCovered=!appsOnly && visible!=null && MostlyCovered(visible,area);
+            return false;
+        }finally{
+            if(region30!=Z)DeleteRegion30(region30);
+            ReturnRegions28(visible);
         }
-        mostlyCovered=visible!=null && MostlyCovered(visible,area);
-        return false;
     }
 }

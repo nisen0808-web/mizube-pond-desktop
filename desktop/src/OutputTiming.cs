@@ -26,12 +26,14 @@ public sealed unsafe partial class Renderer {
         long deadline=lastWaitTick;
         lastWaitTick=0;
         if(sync>0){
-            if(outputClock==null)outputClock=new OutputClock(SelectedOutput);
-            OutputSynced=outputClock.Wait(sync,deadline);
+            if(outputClock==null)outputClock=OutputClock.Acquire(SelectedOutput);
+            // If a retired driver is still blocked, the host timer keeps pace.
+            OutputSynced=outputClock!=null && outputClock.Wait(sync,deadline);
         }
         return true;
     }
     internal void ReleaseOutput(){
+        ResetTiming35();watch36=null;
         SelectedOutput=null;OutputSynced=false;
         if(outputClock!=null){outputClock.Stop();outputClock=null;}
     }
@@ -56,11 +58,31 @@ public sealed unsafe partial class Renderer {
         readonly object gate=new object();
         bool pending,success;
         volatile bool stopping;
+#if PROBE37
+        internal volatile bool Finished37;
+#endif
         int count;
         long retryAt,checkAt,requestedDeadline;
         IP factory,output;
         Status blank;
-        internal OutputClock(string name){
+        // A slow driver can outlive its detached HWND. Bound all outstanding
+        // waits across device swaps; allow one current and one retiring worker.
+        static int active46;
+        internal static int Active46 {get{return Volatile.Read(ref active46);}}
+#if PROBE49
+        internal static Func<int> TestBlank46;
+#endif
+        internal static OutputClock Acquire(string name){
+            if(Active46>=2)return null;
+            if(Interlocked.Increment(ref active46)>2){
+                Interlocked.Decrement(ref active46);return null;
+            }
+            try{return new OutputClock(name);}
+            catch{Interlocked.Decrement(ref active46);return null;}
+        }
+        bool timedOut46;
+        int late46;
+        OutputClock(string name){
             device=name;
             new Thread(Loop){Name="Mizube output timing",IsBackground=true}.Start();
         }
@@ -70,9 +92,11 @@ public sealed unsafe partial class Renderer {
         internal bool Wait(int sync,long deadline){
             lock(gate){
                 if(stopping || pending || Stopwatch.GetTimestamp()<retryAt)return false;
-                count=sync;requestedDeadline=deadline;pending=true;
+                count=sync;requestedDeadline=deadline;pending=true;timedOut46=false;
                 Monitor.Pulse(gate);
-                if(!Monitor.Wait(gate,120) || pending || stopping){
+                Monitor.Wait(gate,120);
+                if(pending || stopping){
+                    timedOut46=true;
                     // Leave the outstanding request to its owner; do not
                     // enqueue replacements while the driver is unresponsive.
                     retryAt=Stopwatch.GetTimestamp()+3*Stopwatch.Frequency;
@@ -141,16 +165,35 @@ public sealed unsafe partial class Renderer {
                         n=count;deadline=requestedDeadline;
                     }
                     bool ok=false;
-                    try{ok=WaitBlanks(n,deadline);}
+                    try{
+#if PROBE49
+                        var test46=TestBlank46;
+                        if(test46!=null)ok=test46()==0;
+                        else
+#endif
+                        ok=WaitBlanks(n,deadline);
+                    }
                     catch(Exception ex){Trace.WriteLine("Mizube output: "+ex.Message);}
                     if(!ok)Clear();
                     lock(gate){
-                        if(!ok)retryAt=Stopwatch.GetTimestamp()+3*Stopwatch.Frequency;
+                        // One late success needs only a short cooldown. Repeated
+                        // stalls still back off. Never count a timeout as a sync.
+                        if(!ok){late46=0;retryAt=Stopwatch.GetTimestamp()+3*Stopwatch.Frequency;}
+                        else if(timedOut46){
+                            late46=Math.Min(3,late46+1);
+                            retryAt=Stopwatch.GetTimestamp()+(late46==1?Stopwatch.Frequency/4:
+                                      late46==2?Stopwatch.Frequency:3*Stopwatch.Frequency);
+                        }else{late46=0;retryAt=0;}
                         success=ok;pending=false;
                         Monitor.PulseAll(gate);
                     }
                 }
-            }finally{Clear();}
+            }finally{
+                try{Clear();}finally{Interlocked.Decrement(ref active46);}
+#if PROBE37
+                Finished37=true;
+#endif
+            }
         }
     }
 }

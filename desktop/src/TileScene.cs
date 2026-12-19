@@ -32,7 +32,8 @@ public sealed unsafe partial class Renderer {
         int tiles,loaded;
         // Bound the sum of raw BGRA image sizes, including decoded images
         // waiting on the owner thread. This excludes driver and codec scratch.
-        const long PixelBudget=140L*1024*1024;
+        // Plan already rejects any single image larger than InitialBudget.
+        const long PixelBudget=InitialBudget;
         internal const long InitialBudget=96L*1024*1024;
         sealed class Slot { public string file; public long bytes,cost; public Task<Decoded> task; }
         readonly List<Slot> order=new List<Slot>();

@@ -5,6 +5,7 @@ using System;
 internal struct LoadGuard {
     double start,previous,period,until,boundedSpan;
     int frames,slow,limit;
+    int recoverySeconds33;
     public int Limit(double now){return now<until?limit:0;}
     public void Reset(){this=new LoadGuard();}
     // WARP can miss every deadline and leave no CPU time between frames.
@@ -17,6 +18,7 @@ internal struct LoadGuard {
         start=previous=now;period=target;frames=slow=0;boundedSpan=0;
     }
     public void Submitted(double now,double target){
+        if(now<=previous || now-previous>1)recoverySeconds33=0;
         if(target<=0 || target>=1.0/30 || previous==0 || now<=previous ||
            now-previous>1 || Math.Abs(period-target)>.00005){
             Begin(now,target);return;
@@ -31,8 +33,13 @@ internal struct LoadGuard {
         // keep the full cost of repeated stalls in the throughput check.
         double span=slow>=3?now-start:boundedSpan;
         if((slow>=3 && slow*4>=frames) || frames*target<.75*span){
-            limit=target<1.0/65?60:30;
-            until=now+20;
+            // Only back off when an actual retry fails again in the
+            // same tier. The first miss and escalation still get 20s.
+            int nextLimit=target<1.0/65?60:30;
+            bool retry=recoverySeconds33>0 && limit==nextLimit && now>=until && now-until<=6;
+            recoverySeconds33=retry?Math.Min(80,recoverySeconds33*2):20;
+            limit=nextLimit;
+            until=now+recoverySeconds33;
         }
         Begin(now,target);
     }

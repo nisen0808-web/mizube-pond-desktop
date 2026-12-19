@@ -73,8 +73,8 @@ float3 skyAt(float2 p,float level) {
     float2 mistUV = float2(p.x/3750-phase,uv.y);
     air=over(air,highCloud.SampleLevel(cloudWrap,farUV,level)*.87);
     air=over(air,nearCloud.SampleLevel(cloudWrap,nearUV,level));
-    // Even on the wider shoulder |dx| >= 1050 is beyond the 385 px fade.
-    [branch] if(abs(p.x-4280)<1050)air=over(air,mountFuji(p,level));
+    // The monotonic x mapping gives outside >=388 at both cuts.
+    [branch] if(p.x>3288 && p.x<5244)air=over(air,mountFuji(p,level));
     return over(air,scuds.SampleLevel(cloudWrap,mistUV,level)*.56);
 }
 float dogShade(float2 uv,float2 center,float2 dim){
@@ -830,8 +830,9 @@ float4 KeyLeaves(float4 leaf,float3 sky,float amount) {
 float4 TrainPixel(Interpolated i):SV_Target {
     ClipStage(i);
     float2 uv=i.uv;
-    float4 base=paint.SampleLevel(linearClamp,uv,0);
     float mask=1-matte.SampleLevel(linearClamp,i.world/float2(15360,4320),view.z).g;
+    [branch] if(mask==0)return float4(0,0,0,0);
+    float4 base=paint.SampleLevel(linearClamp,uv,0);
     [branch] if(base.a>0 && mask>0){
         float2 dim=position.zw*.5;
         float2 cell=uv*dim-.5;
@@ -892,18 +893,22 @@ float4 SpritePixel(Interpolated i):SV_Target {
         float4 c3=paint.Sample(linearClamp,uv+crop.zw);
         return lerp(lerp(c0,c1,view.w),lerp(c2,c3,view.w),frame.x)*frame.y;
     }
+    // Layer 4 sits behind an opaque painting. Keep a two-pixel overlap.
+    [branch] if(frame.z>=3.5){
+        [branch] if(all(abs(uv-.5)<pose.xy))discard;
+        float2 borderUV=(uv-.5)*float2(.73,.97)+.5;
+        return float4(paint.SampleLevel(linearClamp,borderUV,6.2).rgb*float3(.30,.38,.42),1);
+    }
     float2 wp=p/size;
     float3 weights=matte.SampleLevel(linearClamp,wp,view.z).rgb;
     if(frame.z<2.5) return paint.Sample(linearClamp,uv)*(1-weights.y)*frame.y;
-    if(frame.z<3.5){
+    {
+        [branch] if(weights.x==0 || weights.z==1)return 0;
         float3 delta=ripple(p,frame.x);
         float2 coord=uv+delta.xy/position.zw;
         float fade=saturate(min(coord.x,1-coord.x)*position.z*.24);
         return paint.SampleLevel(linearClamp,coord,view.z)*(1-weights.z)*weights.x*fade*frame.y;
     }
-    // Non-panoramic display: a soft extension behind the full original composition.
-    float2 borderUV=(uv-.5)*float2(.73,.97)+.5;
-    return float4(paint.SampleLevel(linearClamp,borderUV,6.2).rgb*float3(.30,.38,.42),1);
 }
 
 // Shared by the sky and water. The origin and phase match the painted stage.
@@ -942,8 +947,9 @@ float4 Ground(Interpolated i,bool useCache,bool nativeScale){
             float2 reflected=float2(.5*p.x,1888-.5*p.y)+w.xy*float2(.66,2.6);
             reflected+=float2(4*stripe,18*stripe+9*fine);
             float2 suv=reflected/float2(7680,576);
-            float occ=skyline.SampleLevel(linearClamp,suv,view.z+1.1).a;
             float f=smoothstep(-8,120,reflected.y)*(1-smoothstep(486,575,reflected.y));
+            float occ=1;
+            [branch] if(f>0)occ=skyline.SampleLevel(linearClamp,suv,view.z+1.1).a;
             [branch] if(occ<1 && f>0){
                 float3 glints=col-paint.SampleLevel(linearClamp,v,max(3.6,view.z+1)).rgb;
                 float3 sky=SceneSky(reflected,view.z+1.28,useCache);
@@ -952,7 +958,8 @@ float4 Ground(Interpolated i,bool useCache,bool nativeScale){
             }
         }
         float crest=saturate((w.z-.48)*2.45);
-        float flicker=sin(.013*p.x+.09*p.y+3*frame.x)+sin(.006*p.x-.07*p.y+frame.x);
+        float flicker=0;
+        [branch] if(crest>0)flicker=sin(.013*p.x+.09*p.y+3*frame.x)+sin(.006*p.x-.07*p.y+frame.x);
         float light=.053*w.z+.125*crest*crest*saturate(flicker-.3);
         col+=weights.x*light*float3(.59,.84,.95);
     } else {
@@ -964,3 +971,4 @@ float4 BackgroundPixel(Interpolated i):SV_Target { return Ground(i,false,false);
 float4 CachedPixel(Interpolated i):SV_Target { return Ground(i,true,false); }
 float4 NativePixel(Interpolated i):SV_Target { return Ground(i,false,true); }
 float4 NativeCachedPixel(Interpolated i):SV_Target { return Ground(i,true,true); }
+// Mizube RC41
