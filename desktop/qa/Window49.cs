@@ -195,6 +195,9 @@ public sealed unsafe partial class Renderer {
     }
     void Long41(Form form,int hours){
         Require37(!Software && width==7680 && height==2160,"Requires hardware and native surface");
+        double hz57=DisplayTiming.PathRate(Screen.PrimaryScreen.DeviceName,120);
+        Require37(Is120Hz57(hz57),"Requires verified 120 Hz primary display");
+        Console.WriteLine("Verified display Hz={0:F3}",hz57);
         var gate=new Gate41();
         var samples=new Samples41();var stats=new Cadence42();
         double duration=hours*3600.0;
@@ -214,6 +217,8 @@ public sealed unsafe partial class Renderer {
                     bool final=now>=duration;
                     if(now>=report || final){
                         process.Refresh();
+                Require37(Screen.PrimaryScreen.Bounds.Size==form.ClientSize &&
+                    Is120Hz57(DisplayTiming.PathRate(Screen.PrimaryScreen.DeviceName,120)),"Display changed");
                         long d,s;
                         GpuMemorySample.Snapshot39(process.Id,out d,out s);
                         bool healthy=DeviceHealthy;
@@ -227,9 +232,9 @@ public sealed unsafe partial class Renderer {
                         occluded++;gate.Hidden(clock.Elapsed.TotalSeconds);samples.Pause();stats.Break();next=now+.25;continue;
                     }
                     gate.Visible(clock.Elapsed.TotalSeconds);
-                    double period=Cooling35 || Severe45?1/60.0:1/120.0;
+                    double period=Cooling35 || Severe45?2/hz57:1/hz57;
                     next+=period;if(next<now)next=now+period;
-                    SyncInterval=1;PlanWait(next-now,120);
+                    SyncInterval=1;PlanWait(next-now,hz57);
                     long before=Presented38;
                     Draw(now%MeadowPeriod,now%SkyPeriod,true);
                     double end=clock.Elapsed.TotalSeconds;
@@ -481,7 +486,7 @@ public sealed unsafe partial class Renderer {
         try{
             bool smoke=args[0]=="smoke";
             ForceSoftware=smoke;
-            if(smoke){Traces37();GateTests41();SharedQueries41();SaverTests41();CacheTests41();Policies49();Output49();}
+            if(smoke){TestTrend57();TestSaver57();TestStress57();TestCycle57();Traces37();GateTests41();SharedQueries41();SaverTests41();CacheTests41();Policies49();Output49();}
             using(var f=new Form())
             using(var panel=new Panel()){
                 f.StartPosition=FormStartPosition.Manual;

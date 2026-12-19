@@ -30,6 +30,7 @@ internal sealed class AutoLaunch
         }
     }
     internal readonly string Shortcut,Marker;
+    internal string MarkerWarning {get;private set;}
     readonly string path;
     internal static AutoLaunch CurrentUser() {
         return new AutoLaunch(Environment.GetFolderPath(Environment.SpecialFolder.Startup),
@@ -72,7 +73,7 @@ internal sealed class AutoLaunch
     static bool Same(string a,string b){return String.Equals(a,b,StringComparison.OrdinalIgnoreCase);}
     // A final release follows every RC of the same major.minor.patch.
     // Reject unrecognised formats rather than guessing who owns the link.
-    static Version ReleaseOrder(string value) {
+    internal static Version ReleaseOrder(string value) {
         int cut=value.IndexOf("-rc.",StringComparison.Ordinal);
         string core=cut<0?value:value.Substring(0,cut);
         Version v;
@@ -111,6 +112,18 @@ internal sealed class AutoLaunch
         } finally {Marshal.FinalReleaseComObject(link);}
     }
     internal State Read(){return Inspect(Shortcut).state;}
+    internal bool UpToDate() {
+        Entry link=Inspect(Shortcut);
+        return link.state==State.Current && link.owner==Owner;
+    }
+    // The paired settings window may upgrade an existing link only. A user
+    // who removed the shortcut while that window was open has opted out.
+    internal Action PrepareUpdate(){
+        Entry observed=Inspect(Shortcut);
+        if(observed.state!=State.Current && observed.state!=State.Moved)
+            throw new IOException("仅能更新已有的同版或旧版 Mizube 登录快捷方式。");
+        return delegate{Apply(true,true,observed);};
+    }
     // Inspect the owned link only. Never resolve, execute or query a target
     // on a different drive just to display the version recorded on the link.
     internal string LoginReport(){
@@ -128,6 +141,15 @@ internal sealed class AutoLaunch
         Directory.CreateDirectory(Path.GetDirectoryName(Marker));
         using(var f=new FileStream(Marker,FileMode.OpenOrCreate,FileAccess.Write,FileShare.Read)){}
     }
+    // The link has already been verified. A failed preference write cannot
+    // undo it. Disabling still requires a durable opt-out before deletion.
+    void RememberEnabled() {
+        try{Remember();}
+        catch(Exception e){
+            if(!(e is IOException || e is UnauthorizedAccessException || e is System.Security.SecurityException))throw;
+            MarkerWarning="登录快捷方式已设置，但未能保存本地偏好。直接删除快捷方式后，程序可能再次创建它。";
+        }
+    }
     void SaveTo(string file){
         var link=(Link)new ShellLink();
         try{
@@ -142,8 +164,11 @@ internal sealed class AutoLaunch
     }
     internal bool ConfigureDefault(){return Apply(true,true);}
     internal void Set(bool enabled){Apply(enabled,false);}
-    bool Apply(bool enabled,bool automatic) {
+    bool Apply(bool enabled,bool automatic,Entry? expected=null) {
+        MarkerWarning=null;
         Entry before=Inspect(Shortcut);
+        if(expected.HasValue && !expected.Value.Matches(before))
+            throw new IOException("登录项已变化，请重新核对。");
         if(automatic && (before.state==State.Newer ||
             (before.state==State.Missing && File.Exists(Marker))))return false;
         if(before.state==State.Other)throw new IOException("启动文件夹中已有同名的其他快捷方式，已保留原文件。");
@@ -156,7 +181,7 @@ internal sealed class AutoLaunch
         if(!File.Exists(path))throw new FileNotFoundException("请先将程序解压到固定文件夹。",path);
         // Migrate even a legacy shortcut already pointing to this path.
         // This also covers an in-place update of the portable executable.
-        if(before.state==State.Current && before.owner==Owner){Remember();return false;}
+        if(before.state==State.Current && before.owner==Owner){RememberEnabled();return false;}
         string folder=Path.GetDirectoryName(Shortcut);
         Directory.CreateDirectory(folder);
         string pending=Path.Combine(folder,"Mizube-"+Guid.NewGuid().ToString("N")+".tmp");
@@ -171,7 +196,7 @@ internal sealed class AutoLaunch
             }
             if(!saved.Matches(Inspect(Shortcut)))throw new IOException("未能保存登录自启动设置。");
         }finally{if(File.Exists(pending))File.Delete(pending);}
-        Remember();
+        RememberEnabled();
         return true;
     }
 }

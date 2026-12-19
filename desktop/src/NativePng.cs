@@ -20,20 +20,20 @@ public sealed unsafe partial class Renderer {
         delegate int Size(IP frame,out int width,out int height);
         delegate int Pixels(IP frame,IP rect,int pitch,int bytes,IP dest);
 
-        internal static bool TryRead(UnmanagedMemoryStream source,out BitmapData data){
+        internal static bool TryRead(UnmanagedMemoryStream source,out BitmapData data,int firstRow=0){
             data=null;
             if(source==null || source.Length<29 || source.Length>int.MaxValue || source.Position!=0)return false;
             // Stick to the RGB and RGBA formats used by the shipped assets.
             // Other PNG variants retain the established GDI+ decode path.
             byte* p=source.PositionPointer;
             if(p[24]!=8 || (p[25]!=6 && p[25]!=2) || p[28]!=0)return false;
-            try{return Copy(p,(int)source.Length,out data);}
+            try{return Copy(p,(int)source.Length,firstRow,out data);}
             catch(DllNotFoundException){return false;}
             catch(EntryPointNotFoundException){return false;}
             catch(COMException){return false;}
             finally{GC.KeepAlive(source);}
         }
-        static bool Copy(byte* start,int length,out BitmapData data){
+        static bool Copy(byte* start,int length,int firstRow,out BitmapData data){
             data=null;
             int hr=CoInitializeEx(Nil,0);
             if(hr<0 && hr!=unchecked((int)0x80010106))return false; // already STA
@@ -57,10 +57,15 @@ public sealed unsafe partial class Renderer {
                 if(Method<Size>(frame,3)(frame,out w,out h)<0 || w<1 || h<1 ||
                     w>16384 || h>16384 || 4L*w*h>TileScene.InitialBudget)return false;
                 if(WICConvertBitmapSource(ref pargb,frame,out view)<0)return false;
-                int pitch=checked(w*4),bytes=checked(pitch*h);
+                // Copy only the part with real backing. Scan0 always points to
+                // the start of the allocation, never to an imaginary row zero.
+                if(firstRow<0 || firstRow>=h)return false;
+                int rows=h-firstRow,pitch=checked(w*4),bytes=checked(pitch*rows);
+                int* rect=stackalloc int[4]; // WICRect: X, Y, Width, Height
+                rect[0]=0;rect[1]=firstRow;rect[2]=w;rect[3]=rows;
                 dst=Marshal.AllocHGlobal(bytes);
-                if(Method<Pixels>(view,7)(view,Nil,pitch,bytes,dst)<0)return false;
-                data=new BitmapData{Width=w,Height=h,Stride=pitch,PixelFormat=PixelFormat.Format32bppPArgb,Scan0=dst};
+                if(Method<Pixels>(view,7)(view,firstRow==0?Nil:(IP)rect,pitch,bytes,dst)<0)return false;
+                data=new BitmapData{Width=w,Height=rows,Stride=pitch,PixelFormat=PixelFormat.Format32bppPArgb,Scan0=dst};
                 dst=Nil;
                 return true;
             }finally{

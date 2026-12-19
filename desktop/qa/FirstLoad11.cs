@@ -26,16 +26,16 @@ public sealed unsafe partial class Renderer {
             Field(q,"draining")==null,"unfinished work after constructor");
         foreach(var slot in (IList)Field(q,"order"))Require11(Field(slot,"task")==null,"pending slot");
     }
-    static string PixelHash(Decoded image){
+    static string PixelHash(Decoded image,int startRow=0){
         var p=image.data;
         byte[] row=new byte[checked(4*p.Width)];
         using(var hash=SHA256.Create()){
-            for(int y=0;y<p.Height;y++){
+            for(int y=startRow;y<p.Height;y++){
                 Marshal.Copy(IntPtr.Add(p.Scan0,y*p.Stride),row,0,row.Length);
                 hash.TransformBlock(row,0,row.Length,row,0);
             }
             hash.TransformFinalBlock(row,0,0);
-            return p.Width+"x"+p.Height+":"+Convert.ToBase64String(hash.Hash);
+            return p.Width+"x"+(p.Height-startRow)+":"+Convert.ToBase64String(hash.Hash);
         }
     }
     // Make only the first open ineligible for zero-copy input. A correct
@@ -64,6 +64,29 @@ public sealed unsafe partial class Renderer {
                     PixelHash(d)==Reference[id],"fallback differs "+id);
             }
         }
+        foreach(var file in new[]{"plate.png","matte.png"}){
+            string expected;
+            using(var full=new Decoded()){
+                full.ReadImage(Images,file,false);
+                expected=PixelHash(full,512);
+            }
+            using(var tail=new Decoded()){
+                tail.ReadImage(Images,file,false,512);
+                bool wic=tail.originY==512;
+                if(Array.IndexOf(Environment.GetCommandLineArgs(),"--require-wic")>=0)
+                    Require11(wic,"expected WIC region "+file);
+                Require11(tail.data.Width==7680 && tail.data.Height==(wic?1648:2160) &&
+                    PixelHash(tail,512-tail.originY)==expected,"decoded suffix mismatch "+file);
+                Console.WriteLine("PASS {0} sourceY={1} pixelBytes={2} visible rows match",file,
+                    tail.originY,(long)Math.Abs(tail.data.Stride)*tail.data.Height);
+            }
+            using(var retry=new Decoded()){
+                var src=new RetrySource();
+                retry.ReadImage(src,file,false,512);
+                Require11(src.Opens==2 && retry.originY==0 && retry.data.Height==2160 &&
+                    PixelHash(retry,512)==expected,"region fallback "+file);
+            }
+        }
         var image=new Decoded();
         try{
             image.ReadImage(Images,"railpivot.png",false);
@@ -80,25 +103,34 @@ public sealed unsafe partial class Renderer {
                                  new[]{512,256,2048},new[]{513,256,2064},new[]{1,1,4},
                                  new[]{7680,2160,30720,512},new[]{17,3,72,1},new[]{17,3,-72,1},
                                  new[]{7680,2160,30720,512,256,7552,640},
-                                 new[]{513,257,2064,128,128,513,257},new[]{513,257,-2064,128,128,513,257}}){
+                                 new[]{7680,2160,30720,512,128,256,640},
+                                 new[]{7680,2160,30736,2048,7552,7680,2160},
+                                 new[]{7680,2160,30720,255,4096,4225,384},
+                                 new[]{513,257,2064,128,128,513,257},new[]{513,257,-2064,128,128,513,257},
+                                 new[]{7680,2160,30720,512,0,7680,2160,512},
+                                 new[]{7680,2160,30720,2048,7552,7680,2160,512},
+                                 new[]{513,257,-2064,128,128,513,257,128}}){
             int w=test[0],h=test[1],stride=test[2],start=test.Length>=4?test[3]:0,next=start;
-            bool tile=test.Length==7;
+            bool tile=test.Length>=7;
+            int originY=test.Length==8?test[7]:0,decodedRows=h-originY;
             int left=tile?test[4]:0,right=tile?test[5]:w,end=tile?test[6]:h;
-            int band=tile?TileBand:BandBytes,batch=tile?TileBatch:BatchBytes;
+            int band=tile?TileBand:BandBytes,batch=tile?TileBatch:BatchBytes,prior=copies;
             queued=expected=0;
-            IP first=Marshal.AllocHGlobal(Math.Abs(stride)*h);
+            IP first=Marshal.AllocHGlobal(Math.Abs(stride)*decodedRows);
             try{
-                var image=new System.Drawing.Imaging.BitmapData{Width=w,Height=h,Stride=stride,
-                    Scan0=stride<0?IP.Add(first,(1-h)*stride):first};
+                var image=new System.Drawing.Imaging.BitmapData{Width=w,Height=decodedRows,Stride=stride,
+                    Scan0=stride<0?IP.Add(first,(1-decodedRows)*stride):first};
                 Update copy=delegate(IP ctx,IP dst,int level,IP bounds,void* src,uint pitch,uint depth){
                     int* b=(int*)bounds;
                     int bottom=b==null?h:b[4];
                     Require11(ctx==(IP)1 && dst==(IP)2 && level==0 && depth==0,"copy target");
                     Require11(b==null?next==0 && !tile:b[0]==left && b[1]==next && b[2]==0 &&
                         b[3]==right && b[5]==1,"destination offset");
-                    Require11((IP)src==IP.Add(image.Scan0,next*stride+left*4) &&
+                    Require11((IP)src==IP.Add(image.Scan0,(next-originY)*stride+left*4) &&
                         pitch==(stride<0?w*4:stride),"source offset or pitch");
-                    Require11(bottom>next && bottom<=end && (bottom-next)*pitch<=band &&
+                    long span=(bottom-next-1)*(long)pitch+(right-left)*4;
+                    Require11(bottom>next && bottom<=end && (bottom-next)*(tile?(right-left)*4:(long)pitch)<=band &&
+                        (long)src>=first.ToInt64() && (long)src+span<=first.ToInt64()+Math.Abs(stride)*(long)decodedRows &&
                         (stride>0 || bottom-next==1),"band overrun");
                     expected+=(bottom-next)*(right-left)*4;
                     Require11(expected<batch+band,"missing flush");
@@ -107,12 +139,56 @@ public sealed unsafe partial class Renderer {
                 UploadRows((IP)1,(IP)2,image,copy,ctx=>{
                     Require11(ctx==(IP)1 && expected>=batch,"wrong flush");
                     expected=0;flushes++;
-                },ref queued,start,left,right,end,tile);
+                },ref queued,start,left,right,end,tile,originY);
+                if(originY>0){
+                    bool rejected=false;
+                    try{UploadRows((IP)1,(IP)2,image,copy,null,ref queued,originY-1,originY:originY);}
+                    catch(InvalidDataException){rejected=true;}
+                    Require11(rejected,"accepted row before decoded origin");
+                }
                 Require11(next==end && expected==queued && queued<batch,"incomplete texture");
+                if(tile && stride>0 && right-left==128 && end-start<=128)
+                    Require11(copies==prior+1,"128-wide tile not uploaded as one band");
             }finally{Marshal.FreeHGlobal(first);}
         }
         Require11(flushes!=0,"missing batches");
-        Console.WriteLine("PASS 12 upload layouts including skipped rows, sparse boxes and negative stride, {0} copies, {1} batch flushes",copies,flushes);
+        Console.WriteLine("PASS 18 upload layouts including skipped rows, sparse boxes and negative stride, {0} copies, {1} batch flushes",copies,flushes);
+    }
+    static void UniformEdges(){
+        // One full page, two partial edges and a 1x1 bottom corner.
+        // Poison the padding and flip the logical row index for negative stride.
+        const int pitch=528,size=129;
+        var bytes=new byte[pitch*size];
+        fixed(byte* p=bytes){
+            foreach(int stride in new[]{pitch,-pitch}){
+                for(int i=0;i<bytes.Length;i++)p[i]=0xa5;
+                byte* start=p+(stride<0?(size-1)*pitch:0);
+                for(int y=0;y<size;y++){
+                    uint* row=(uint*)(start+y*stride);
+                    for(int x=0;x<size;x++)
+                        row[x]=x==128 && y==128 ? 0xffff0000u :
+                               x==128 || y==128 ? 0xff000000u : 0u;
+                }
+                var data=new System.Drawing.Imaging.BitmapData{Width=size,Height=size,
+                    Stride=stride,Scan0=(IP)start};
+                TileScene.CheckUniform("ZKKR",0,data);
+                start[128*stride+512]=1;
+                bool rejected=false;
+                try{TileScene.CheckUniform("ZKKR",0,data);}
+                catch(UniformMismatchException){rejected=true;}
+                Require11(rejected,"missed last pixel");
+                rejected=false;
+                try{TileScene.CheckUniform("ZKK",0,data);}
+                catch(UniformMismatchException){rejected=true;}
+                Require11(rejected,"truncated grid accepted");
+                data.Stride=4;
+                rejected=false;
+                try{TileScene.CheckUniform("ZKKR",0,data);}
+                catch(InvalidDataException){rejected=true;}
+                Require11(rejected,"bad bitmap confused with stale index");
+            }
+        }
+        Console.WriteLine("PASS uniform edges, both stride signs, final pixel, truncated grid and bad pitch");
     }
     // Same batch size and decode method as RC10 original-mode startup.
     static long Batches(bool hash,out long peak,Action<Decoded,bool> upload=null){
@@ -153,7 +229,12 @@ public sealed unsafe partial class Renderer {
             max=Math.Max(max,bytes);
             Require11(seen.Add(d.id),"duplicate texture "+d.id);
             if((IntPtr)Field(d,"transfer")!=IntPtr.Zero)native++;
-            if(hash)Require11(Reference[d.id]==PixelHash(d),"pixel mismatch "+d.id);
+            if(hash){
+                Require11(Reference[d.id]==PixelHash(d),"pixel mismatch "+d.id);
+                // Check the build-time GDI+ index against production decoder pixels even on WARP-only CI.
+                string cells=UniformTiles.Lookup(d.id+".png",d.data.Width,d.data.Height);
+                if(cells!=null)TileScene.CheckUniform(cells,d.id=="matte"?240:0,d.data);
+            }
         },null);
         clock.Stop();
         Clean11(q);
@@ -277,6 +358,7 @@ public sealed unsafe partial class Renderer {
             long oldPeak,newPeak;
             Batches(true,out oldPeak);
             RowChecks();
+            UniformEdges();
             DecoderChecks();
             using(var q=new TileScene(null,Pngs)){
                 Require11(q.Plan(null),"plan");

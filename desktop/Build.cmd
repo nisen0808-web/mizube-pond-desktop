@@ -16,5 +16,7 @@ obj\TileIndex.exe
 if errorlevel 1 exit /b 1
 "%csc%" @Build.rsp %target% src\*.cs obj\UniformTiles.cs
 if errorlevel 1 exit /b 1
-if /i not "%~1"=="test" copy /y /b Mizube.exe Mizube.scr >nul
+if /i "%~1"=="test" exit /b 0
+copy /y /b Mizube.exe Mizube.scr >nul || exit /b 1
+"%csc%" /nologo /platform:x64 /codepage:65001 /optimize+ /target:winexe /define:SETTINGS /win32manifest:app.manifest /win32icon:mizube.ico /r:System.Drawing.dll /r:System.Windows.Forms.dll /out:MizubeSettings.exe src\Program.cs src\AutoLaunch.cs tools\VersionSettings.cs
 exit /b %errorlevel%

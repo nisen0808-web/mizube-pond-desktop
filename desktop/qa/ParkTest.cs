@@ -118,6 +118,96 @@ class ParkTest {
         Set(run,"windowPaused",false);
         Require((double)Call(run,"ParkAfter",until)==30,"non-window pause keeps the ordinary delay");
     }
+    static bool Prepared(Renderer r){
+        return (bool)typeof(Renderer).GetProperty("WindowDecodePending",All).GetValue(r,null);
+    }
+    static void WindowConfirmation(object run,object desk,Rectangle small){
+        var box=new Rectangle(small.X,small.Y,7680,2160);
+        Require((bool)typeof(Host).GetMethod("SetWindowPos",All).Invoke(null,
+            new object[]{Get(desk,"parent"),IntPtr.Zero,0,0,7800,2280,0x16u}),"resize isolated parent without activation");
+        var view=(NativeWindow)New("Surface",desk,box);
+        Set(run,"layer",view);Set(run,"workArea",box);
+        Call(run,"Load",view.Handle,box.Width,box.Height);
+        var r=(Renderer)Get(run,"renderer");
+        if(!(bool)typeof(Renderer).GetProperty("Pooled",All).GetValue(r,null)){
+            Console.WriteLine("SKIP window predecode needs hardware tiles");return;
+        }
+        Set(run,"needsStill",false);Set(run,"windowPaused",true);
+        Call(run,"Suspend",true);
+        Call(r,"Park");
+        var bank=Get(r,"tiles");
+        var power=Activator.CreateInstance(typeof(Host).Assembly.GetType("DesktopPower",true));
+        Set(run,"power",power);
+        foreach(string key in new[]{"locked","disconnected","off","sleeping"})Set(power,key,false);
+        var limit=power.GetType().GetProperty("Limit",All);
+        limit.SetValue(power,0,null);
+        double observed=Now(run);
+        Call(run,"SurveyWindows",observed-1.0,true);
+        double clear=(double)Get(run,"resumeAfter");
+        Require((bool)Get(run,"windowPaused") && (double)Get(run,"windowPoll")==clear &&
+            clear>=observed+.18 && clear<=Now(run)+.18,
+            "a delayed survey still waits 180 ms from the first clear observation");
+        double now=clear-.18;
+        double beforeDelay=Now(run);
+        double delay=(double)Call(run,"WindowHoldDelay",now);
+        double afterDelay=Now(run);
+        Require(delay>=Math.Max(0,clear-afterDelay) && delay<=Math.Max(0,clear-beforeDelay),
+            "window wait uses the remaining time to the deadline");
+        foreach(string key in new[]{"paused","covered","keepWarm","needsStill","waking"}){
+            Set(run,key,true);Call(run,"PrepareWindowResume",now);Set(run,key,false);
+            Require(!Prepared(r),"no window predecode while "+key);
+        }
+        foreach(int cap in new[]{30,60}){
+            limit.SetValue(power,cap,null);Call(run,"PrepareWindowResume",now);
+            Require(!Prepared(r),"no speculative work on battery cap "+cap);
+        }
+        limit.SetValue(power,0,null);
+        Set(power,"locked",true);Call(run,"PrepareWindowResume",now);Set(power,"locked",false);
+        Require(!Prepared(r),"locked session skips predecode");
+        Call(run,"PrepareWindowResume",now);
+        Require(Prepared(r) && Parked(r) && (IntPtr)Get(bank,"storage")==IntPtr.Zero,
+            "first clear scan starts only CPU work");
+        Call(run,"SurveyWindows",now+.10,true);
+        Require((bool)Get(run,"windowPaused") && (double)Get(run,"windowPoll")==clear,
+            "early notification leaves the confirmation deadline intact");
+        Set(run,"windowPaused",Call(run,"HoldForWindows",now+.12,true,false));
+        Call(run,"PrepareWindowResume",now+.12);
+        Require(!Prepared(r) && (long)Get(bank,"reserved")==0 && (IntPtr)Get(bank,"storage")==IntPtr.Zero,
+            "application returned, pending decode detached without mapping");
+        var drain=(System.Threading.Tasks.Task)Get(bank,"draining");
+        if(drain!=null && !drain.Wait(30000))throw new TimeoutException("predecode cleanup");
+        Call(run,"SurveyWindows",now+.25,true);Call(run,"PrepareWindowResume",now+.25);
+        Require(!Prepared(r),"a second transient gap cannot restart work immediately");
+        double second=(double)Get(run,"resumeAfter");
+        Require(second>now+.25 && second==(double)Get(run,"windowPoll"),
+            "a new gap gets a fresh confirmation deadline");
+        Call(run,"SurveyWindows",second-.001,false);
+        Require((bool)Get(run,"windowPaused") && (double)Get(run,"windowPoll")==second,
+            "normal poll one millisecond before the deadline stays paused");
+        Call(run,"SurveyWindows",second,false);
+        Require(!(bool)Get(run,"windowPaused"),"cooldown never delays a confirmed resume");
+        Set(run,"windowPaused",Call(run,"HoldForWindows",now+6,true,false));
+        Call(run,"SurveyWindows",now+6.1,true);Call(run,"PrepareWindowResume",now+6.1);
+        Require(Prepared(r),"successful drain permits the next stable transition");
+        Set(run,"windowPaused",Call(run,"HoldForWindows",now+6.15,false,true));
+        Call(run,"PrepareWindowResume",now+6.15);
+        Require((bool)Get(run,"windowPaused") && (double)Get(run,"resumeAfter")==0 &&
+            !Prepared(r) && (IntPtr)Get(bank,"storage")==IntPtr.Zero,
+            "open menu resets confirmation and discards the pending decode");
+        drain=(System.Threading.Tasks.Task)Get(bank,"draining");
+        if(drain!=null && !drain.Wait(30000))throw new TimeoutException("menu cleanup");
+        var size=view.GetType().GetProperty("bounds",All);
+        size.SetValue(view,new Rectangle(box.X,box.Y,1920,540),null);
+        Call(run,"SurveyWindows",now+12,true);Call(run,"PrepareWindowResume",now+12);
+        Require(!Prepared(r) && (long)Get(bank,"reserved")==0,
+            "smaller desktop skips the native predecode");
+        size.SetValue(view,box,null);
+        Call(run,"PrepareWindowResume",now+12.01);
+        Require(Prepared(r),"restored native size eligible for the next clear scan");
+        Call(run,"Toggle");
+        Require(!Prepared(r) && Parked(r) && (IntPtr)Get(bank,"storage")==IntPtr.Zero,
+            "manual pause cancels provisional work");
+    }
     static void Run(){
         SaverDuringWake(false);SaverDuringWake(true);
         using(var stop=new EventWaitHandle(false,EventResetMode.ManualReset))
@@ -133,6 +223,7 @@ class ParkTest {
             object[] coords={parent,null};
             Require((bool)typeof(Host).GetMethod("GetWindowRect",All).Invoke(null,coords),"mock bounds");
             var box=new Rectangle((int)Get(coords[1],"l")+20,(int)Get(coords[1],"t")+20,640,180);
+            using(var sample=(IDisposable)New("Runner",false,stop,activate))WindowConfirmation(sample,desk,box);
             using(var sample=(IDisposable)New("Runner",false,stop,activate)){
                 var hidden=(NativeWindow)New("Surface",desk,box);
                 Set(sample,"layer",hidden);

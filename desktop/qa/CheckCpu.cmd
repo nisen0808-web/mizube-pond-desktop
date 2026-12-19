@@ -19,4 +19,6 @@ for %%i in (cadence24assert DogCheck StartupCheck Quick27 CoverageTest PhaseTest
 HouseCheck.exe || exit /b 1
 "%csc%" /nologo /platform:x64 /codepage:65001 /out:SwimCheck.exe qa\t24verify.cs src\Aquatic.cs || exit /b 1
 SwimCheck.exe || exit /b 1
+"%csc%" /nologo /platform:x64 /codepage:65001 /optimize+ /target:exe /define:SETTINGS /main:SettingsCheck /r:System.Drawing.dll /r:System.Windows.Forms.dll /out:SettingsCheck.exe src\Program.cs src\AutoLaunch.cs tools\VersionSettings.cs qa\SettingsCheck.cs || exit /b 1
+SettingsCheck.exe || exit /b 1
 exit /b 0

@@ -108,13 +108,16 @@ public sealed unsafe partial class Renderer {
         // transfer is owned by this slot until upload or cancellation. No
         // WIC object crosses from the decoder to the rendering thread.
         IP transfer;
-        public void ReadImage(Assembly a,string file,bool pack){
+        public int originY;
+        public void ReadImage(Assembly a,string file,bool pack,int firstRow=0){
+            originY=0; // GDI+ fallback always returns a full image.
             id=file.Substring(0,file.Length-4);
             // Only these sheets need the full bitmap for per-cell alpha checks.
             if(pack && plans.ContainsKey(id)){Read(a,file,true);return;}
             using(var source=a.GetManifestResourceStream(file)){
                 if(source==null)throw new InvalidDataException(file);
-                if(NativePng.TryRead(source as UnmanagedMemoryStream,out data)){
+                if(NativePng.TryRead(source as UnmanagedMemoryStream,out data,firstRow)){
+                    originY=firstRow;
                     transfer=data.Scan0;
                     return;
                 }
@@ -197,19 +200,22 @@ public sealed unsafe partial class Renderer {
     // size of each copy small, also on wake. Flush issues work asynchronously;
     // it does not impose a limit on driver allocations or wait for completion.
     const int BandBytes=512*1024, BatchBytes=2*1024*1024;
-    // Narrow rectangles otherwise leave a large staging allocation cached
-    // for each distinct upload size on some drivers. Use 64 KiB bands only
-    // for the native tiled scene. Ordinary textures keep the original limits.
+    // Bound the copied payload on native tiled scenes. Source row spacing
+    // can be much larger than the rectangle and is passed through to D3D.
+    // This is not a bound on driver allocations.
     const int TileBand=64*1024, TileBatch=4*TileBand;
     int queuedBytes;
     Reset flushCopies;
-    void UploadPixels(IP texture,BitmapData data,int firstRow=0,bool tiled=false){
+    void UploadPixels(IP texture,BitmapData data,int firstRow=0,bool tiled=false,int originY=0){
         if(flushCopies==null)flushCopies=Method<Reset>(context,111);
-        UploadRows(context,texture,data,update,flushCopies,ref queuedBytes,firstRow,tiled:tiled);
+        UploadRows(context,texture,data,update,flushCopies,ref queuedBytes,firstRow,tiled:tiled,originY:originY);
     }
     static void UploadRows(IP ctx,IP texture,BitmapData data,Update write,Reset flush,ref int queued,int firstRow=0,
-                           int left=0,int right=0,int bottom=0,bool tiled=false){
-        int w=data.Width,h=data.Height,stride=data.Stride;
+                           int left=0,int right=0,int bottom=0,bool tiled=false,int originY=0){
+        // Boxes use full texture coordinates. Only the CPU pointer is local.
+        if(originY<0 || originY>=16384 || data.Height<1 || data.Height>16384-originY || firstRow<originY)
+            throw new InvalidDataException("Invalid source row range.");
+        int w=data.Width,h=data.Height+originY,stride=data.Stride;
         if(right==0)right=w;
         if(bottom==0)bottom=h;
         if(w<1 || h<1 || w>16384 || h>16384 || firstRow<0 || firstRow>=h || data.Scan0==Nil ||
@@ -218,14 +224,15 @@ public sealed unsafe partial class Renderer {
         // D3D takes an unsigned source pitch. Send bottom-up inputs one row
         // at a time in logical order. All shipped PNGs have positive stride.
         int pitch=stride>0?stride:w*4;
-        int rows=stride>0?Math.Max(1,(tiled?TileBand:BandBytes)/pitch):1;
+        int copyBytes=(right-left)*4;
+        int rows=stride>0?Math.Max(1,tiled?TileBand/copyBytes:BandBytes/pitch):1;
         int* box=stackalloc int[6]; // D3D11_BOX, right/bottom/back exclusive
         box[0]=left;box[2]=0;box[3]=right;box[5]=1;
         for(int y=firstRow;y<bottom;y+=rows){
             box[1]=y;box[4]=Math.Min(bottom,y+rows);
-            byte* src=(byte*)data.Scan0+(long)y*stride+4*left;
+            byte* src=(byte*)data.Scan0+(long)(y-originY)*stride+4*left;
             write(ctx,texture,0,y==0 && box[4]==h && left==0 && right==w?Nil:(IP)box,src,(uint)pitch,0);
-            queued+=(box[4]-y)*(right-left)*4;
+            queued+=(box[4]-y)*copyBytes;
             if(queued>=(tiled?TileBatch:BatchBytes)){flush(ctx);queued=0;}
         }
     }

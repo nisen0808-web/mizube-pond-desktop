@@ -7,23 +7,27 @@ using System.Runtime.InteropServices;
 [assembly: AssemblyProduct("Mizube Desktop")]
 [assembly: AssemblyDescription("Summer pond | Animated desktop for Windows")]
 [assembly: AssemblyVersion("3.1.0.0")]
-[assembly: AssemblyInformationalVersion("3.1.0-rc.49")]
+[assembly: AssemblyInformationalVersion("3.1.0-rc.57")]
+#if !SETTINGS
 static class Program {
     [STAThread] public static int Main(string[] args) {
+        bool saver=false;
         try {
 #if TEST
             if(args.Length>0&&args[0].StartsWith("test"))return Test.Run(args);
 #endif
-            if(String.Equals(System.IO.Path.GetExtension(Application.ExecutablePath),".scr",StringComparison.OrdinalIgnoreCase))
-                return Host.ScreenSaverMain(args);
+            saver=String.Equals(System.IO.Path.GetExtension(Application.ExecutablePath),".scr",StringComparison.OrdinalIgnoreCase);
+            if(saver)return Host.ScreenSaverMain(args);
             return Host.Run(args);
         }catch(Exception e){
 #if TEST
             Console.Error.WriteLine(e);
 #else
-            MessageBox.Show("动态桌面未能启动。\r\n"+e.Message,"水边的电车",MessageBoxButtons.OK,MessageBoxIcon.Error);
+            if(!saver)MessageBox.Show("动态桌面未能启动。\r\n"+e.Message,"水边的电车",MessageBoxButtons.OK,MessageBoxIcon.Error);
 #endif
             return 1;
         }
     }
 }
+#endif
+

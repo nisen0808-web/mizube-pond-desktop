@@ -68,7 +68,9 @@ public sealed unsafe partial class Renderer : IDisposable {
             get{
                 lock(gate){
                     if(incidents==0)return "";
-                    string where=reason==1?"draw":reason==2?"submit":reason==3?"output":"dwm";
+                    string where=reason==1?"draw":reason==2?"submit":reason==3?"output":
+                        reason==4?"dwm":reason==5?"visibility":reason==6?"resize":
+                        reason==7?"attach":reason==8?"refill":"load";
                     return "-stall"+incidents+"-"+where+"-"+(long)(peak*1000)+"ms";
                 }
             }
@@ -88,10 +90,13 @@ public sealed unsafe partial class Renderer : IDisposable {
                 timer.Change(due,-1);
             }
         }
-        internal void Begin(){
+        #if PROBE49
+        internal void SimulateDelay51(double seconds){lock(gate){Check(since+seconds);}}
+#endif
+        internal void Begin(int phase=1){
             lock(gate){
                 if(closed)return;
-                since=phaseStart=Now35();longest=0;inside=true;noticed=false;slowest=stage=1;
+                since=phaseStart=Now35();longest=0;inside=true;noticed=false;slowest=stage=phase;
                 if(armed)return;
                 if(timer==null)timer=new System.Threading.Timer(Inspect,null,5000,-1);
                 else timer.Change(5000,-1);

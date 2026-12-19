@@ -17,6 +17,7 @@ class StartupCheck {
         return o.GetType().GetMethod(member,any).Invoke(o,args);
     }
     static string Read(object o){return Call(o,"Read").ToString();}
+    static string Warning(object o){return (string)type.GetProperty("MarkerWarning",any).GetValue(o,null);}
     static object Fixture(string root,string exe){
         return Activator.CreateInstance(type,any,null,new object[]{Path.Combine(root,"启动 项"),Path.Combine(root,"偏好"),exe},null);
     }
@@ -118,6 +119,34 @@ class StartupCheck {
         Call(current,"SaveTo",link);
         Check(Directory.GetFiles(Path.GetDirectoryName(link)).Length==1,"one startup link after migrations");
     }
+    static void MarkerFailure(string root,string exe,string moved) {
+        string test=Path.Combine(root,"marker-test"),block=Path.Combine(test,"偏好");
+        Directory.CreateDirectory(test);
+        File.WriteAllText(block,"preserved");
+        object unit=Fixture(test,exe),upgrade=Fixture(test,moved);
+        string link=Path.Combine(test,"启动 项",title);
+        Check((bool)Call(unit,"ConfigureDefault") && Read(unit)=="Current" &&
+              Warning(unit)!=null,"first enable reports an independent marker warning");
+        string first=Bytes(link);
+        Check(!(bool)Call(unit,"ConfigureDefault") && Warning(unit)!=null &&
+              Bytes(link)==first,"existing link stays intact on marker failure");
+        Call(upgrade,"Set",true);
+        Check(Read(upgrade)=="Current" && Warning(upgrade)!=null &&
+              File.ReadAllText(block)=="preserved","manual migration succeeds with marker warning");
+        string saved=Bytes(link);
+        bool rejected=false;
+        try{Call(upgrade,"Set",false);}catch(TargetInvocationException e){
+            rejected=e.InnerException is IOException || e.InnerException is UnauthorizedAccessException;
+        }
+        Check(rejected && Warning(upgrade)==null && Bytes(link)==saved,
+              "disable preserves shortcut when opt-out cannot be saved");
+        File.Delete(block);
+        Check(!(bool)Call(upgrade,"ConfigureDefault") && Warning(upgrade)==null &&
+              Bytes(link)==saved,"marker repair clears warning without rewriting shortcut");
+        File.Delete(link);
+        Check(!(bool)Call(upgrade,"ConfigureDefault") && !File.Exists(link),
+              "manual deletion respected after marker repair");
+    }
     static void Run(string root,bool linksOnly) {
         string exe=Path.Combine(root,"水边的电车 3.1","Mizube.exe");
         Directory.CreateDirectory(Path.GetDirectoryName(exe));
@@ -137,6 +166,7 @@ class StartupCheck {
         Check(!(bool)Call(unit,"ConfigureDefault")&&stamp==File.GetLastWriteTimeUtc(lnk),"repeat without rewriting");
         string moved=Path.Combine(root,"另一目录","Mizube.exe");
         Directory.CreateDirectory(Path.GetDirectoryName(moved));File.Copy(exe,moved);
+        MarkerFailure(root,exe,moved);
         object upgrade=Fixture(root,moved);
         Check(Read(upgrade)=="Moved","moved program detected");
         string beforeCheck=Bytes(lnk);

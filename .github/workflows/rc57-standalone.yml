@@ -1,0 +1,57 @@
+name: RC57 standalone Windows desktop and saver
+on:
+  push:
+    branches: ['dev/rc57-standalone']
+    paths:
+      - 'desktop/**'
+      - 'updates/rc57/**'
+      - '.github/workflows/rc57-standalone.yml'
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - name: Check out independent source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            desktop
+            updates/rc57
+      - name: Archive sources, extract and compile without migration inputs
+        run: python updates/rc57/ci.py build
+      - name: Run QA on desktop, saver preview and WARP window
+        run: python updates/rc57/ci.py test
+      - name: Fetch pinned RC49 comparison only
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          ref: 3b7850f4664f8ebaea917e9a9834a9a1dc4031ff
+          path: baseline
+          sparse-checkout: |
+            desktop
+      - name: Build RC49 reference
+        working-directory: baseline/desktop
+        shell: cmd
+        run: call Build.cmd
+      - name: Compare native captures and adjacent frames then package
+        run: python updates/rc57/ci.py compare
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: Mizube_RC57_Windows_x64
+          path: dist/windows/
+          compression-level: 1
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: Mizube_RC57_Source
+          path: dist/Mizube_RC57_Source.zip
+          compression-level: 0
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: Mizube_RC57_QA
+          path: dist/qa/
+          if-no-files-found: error

@@ -28,6 +28,34 @@ public sealed unsafe partial class Renderer {
         submit=null; width=height=0; Occluded=false;
     }
 
+    delegate void TrimDevice(IP dxgi);
+    // Release driver scratch only on a saver transition. Trim is optional:
+    // a driver without IDXGIDevice3 uses the original complete teardown.
+    bool TrimDetached(){
+        var id=new Guid("6007896c-3244-4afd-bf18-a6d3beda5023");
+        IP dxgi;
+        if(Marshal.QueryInterface(device,ref id,out dxgi)!=0)return false;
+        try{Method<TrimDevice>(dxgi,17)(dxgi);}
+        finally{Drop(ref dxgi);}
+        return DeviceHealthy;
+    }
+    // On a saver handoff the wallpaper can give up the entire texture
+    // allocation and both output surfaces without destroying its virtual
+    // tile layout. The old HWND belongs to Explorer and is never reused.
+    internal bool DetachForSaver(){
+        if(!Pooled || !MatchesSettings || !DeviceHealthy)return false;
+        if(!Parked)Park();
+        else DropPool(); // also cancels a partially decoded or mapped refill
+        if(!Pooled || PoolLoading || !DeviceHealthy)return false;
+        ReleaseOutput();
+        UnbindSky();
+        FreeSky();
+        skyScreenWidth=skyScreenHeight=0;
+        skyTick=-1;
+        DetachWindow();
+        return TrimDetached();
+    }
+
     internal void AttachWindow(IP hwnd,int w,int h){
         if(hwnd==Nil || w<=0 || h<=0 || !DeviceHealthy)
             throw new InvalidOperationException("Invalid surface or lost Direct3D device.");

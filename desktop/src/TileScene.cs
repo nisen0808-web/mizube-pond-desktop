@@ -6,9 +6,9 @@ using System.Threading.Tasks;
 using IP=System.IntPtr;
 using Marshal=System.Runtime.InteropServices.Marshal;
 
-// On compatible adapters, keep the texture objects from the first desktop frame
-// and retire one backing pool per long pause. This is never needed by the
-// preview, the saver, WARP or the two optional image processing modes.
+// Compatible desktops retire one backing pool per long pause. The native
+// saver also uses this layout. Preview, WARP and optional graphics modes
+// retain their ordinary texture paths.
 public sealed unsafe partial class Renderer {
     sealed partial class TileScene : IDisposable {
         const int TileBytes=65536, PoolFlag=0x20000, TiledFlag=0x40000, ReuseOne=4;
@@ -35,7 +35,7 @@ public sealed unsafe partial class Renderer {
         // Plan already rejects any single image larger than InitialBudget.
         const long PixelBudget=InitialBudget;
         internal const long InitialBudget=96L*1024*1024;
-        sealed class Slot { public string file; public long bytes,cost; public Task<Decoded> task; }
+        sealed class Slot { public string file; public Image image; public long bytes,cost; public Task<Decoded> task; }
         readonly List<Slot> order=new List<Slot>();
         readonly List<Slot> active=new List<Slot>();
         readonly int parallelism=Math.Min(4,Environment.ProcessorCount);
@@ -46,6 +46,7 @@ public sealed unsafe partial class Renderer {
         Barrier barrier;
         internal bool Restoring {get{return storage!=Nil || active.Count!=0;}}
         internal bool ReadyToMap {get;private set;}
+        internal bool Primed {get;private set;}
         internal TileScene(Renderer r,List<string> names){owner=r;files=names;}
 
         static int Dimension(byte[] p,int i){
@@ -81,7 +82,7 @@ public sealed unsafe partial class Renderer {
                 images.Add(id,item);
                 long bytes=4L*item.w*item.h;
                 if(bytes>InitialBudget)return false;
-                order.Add(new Slot{file=file,bytes=bytes,cost=bytes+6*encoded});
+                order.Add(new Slot{file=file,image=item,bytes=bytes,cost=bytes+6*encoded});
             }
             // Start expensive PNGs early. Do not change draw order or texture IDs.
             order.Sort((a,b)=>b.cost.CompareTo(a.cost));
@@ -95,7 +96,7 @@ public sealed unsafe partial class Renderer {
         void PlanTiles(Layout layout,Image item,string file){
             if(!owner.nativeTiles || owner.Software)return;
             bool trim=item.w==7680 && item.h==2160 && (file=="matte.png" || file=="plate.png");
-            string cells=UniformTiles.Lookup(file,item.w,item.h);
+            string cells=disableUniform?null:UniformTiles.Lookup(file,item.w,item.h);
             if(!trim && cells==null)return;
             int* shape=stackalloc int[3];shape[0]=shape[1]=shape[2]=0;
             Grid grid=new Grid();
@@ -177,7 +178,9 @@ public sealed unsafe partial class Renderer {
         }
         internal void Upload(Decoded data,bool initial){
             var item=images[data.id];
-            if(storage==Nil || item.w!=data.data.Width || item.h!=data.data.Height)
+            if(storage==Nil || item.w!=data.data.Width ||
+               (data.originY!=0 && (item.skip==0 || data.originY!=HiddenRows)) ||
+               item.h-data.originY!=data.data.Height)
                 throw new InvalidOperationException("Tiled image mismatch");
             if(initial){
                 IP view;
@@ -186,14 +189,21 @@ public sealed unsafe partial class Renderer {
                 catch{Drop(ref view);throw;}
             }
             if(item.skip!=0)ClearPadding(item);
-            if(item.cells!=null)UploadUniform(item,data.data);
-            else owner.UploadPixels(item.texture,data.data,item.skip==0?0:HiddenRows,owner.nativeTiles);
+            if(item.cells!=null)UploadUniform(item,data.data,data.originY);
+            else owner.UploadPixels(item.texture,data.data,item.skip==0?0:HiddenRows,owner.nativeTiles,data.originY);
             if(item.levels!=1)owner.makeMips(owner.context,owner.textures[data.id]);
         }
-        // Only PNG decode runs off-thread. Never touch D3D from a worker.
-        static Decoded Decode(string file){
+        // Workers only use snapshots. Cancellation may dispose the scene
+        // and clear its image dictionary while a decode is still running.
+        static Decoded Decode(string file,string cells,int skip){
             var d=new Decoded();
-            try{d.ReadImage(Assembly.GetExecutingAssembly(),file,false);return d;}
+            try{
+                // PlanTiles only sets skip after validating native tile layout.
+                // Keep full-size reservations so GDI+ retry always fits.
+                d.ReadImage(Assembly.GetExecutingAssembly(),file,false,skip==0?0:HiddenRows);
+                if(cells!=null)CheckUniform(cells,skip,d.data,d.originY);
+                return d;
+            }
             catch{d.Dispose();throw;}
         }
         internal bool InterruptMapped(){
@@ -203,9 +213,11 @@ public sealed unsafe partial class Renderer {
             // cancelled decoders have disposed their results.
             pending.AddRange(active);
             Cancel();
+            pending.Sort((a,b)=>b.cost.CompareTo(a.cost));
             return true;
         }
         void Cancel(){
+            Primed=false;
             ReadyToMap=false;
             if(active.Count==0)return;
             var done=new List<Task>();
@@ -219,21 +231,37 @@ public sealed unsafe partial class Renderer {
             active.Clear();reserved=0;
             draining=Task.WhenAll(done);
         }
-        void Schedule(long budget){
-            while(active.Count<parallelism && pending.Count!=0){
+        void Schedule(long budget,int limit=4){
+            while(active.Count<parallelism && active.Count<limit && pending.Count!=0){
                 int at=0;
                 while(at<pending.Count && reserved+pending[at].bytes>budget)at++;
                 if(at==pending.Count)return;
                 var slot=pending[at];
                 pending.RemoveAt(at);
-                string name=slot.file;
-                slot.task=Task.Run(()=>Decode(name));
+                string name=slot.file,cells=slot.image.cells;
+                int skip=slot.image.skip;
+                slot.task=Task.Run(()=>Decode(name,cells,skip));
                 active.Add(slot);
                 reserved+=slot.bytes;
             }
         }
+        // During the existing clear-window confirmation, overlap exactly one
+        // decode with the wait. No D3D work, mapping or pixel publication here.
+        internal bool Prime(){
+            if(storage!=Nil || active.Count!=0 || ReadyToMap)return false;
+            if(draining!=null){
+                // Never wait for a cancelled worker on the UI thread.
+                if(draining.Status!=TaskStatus.RanToCompletion)return false;
+                draining=null;
+            }
+            ResetQueue();
+            Schedule(InitialBudget,1);
+            Primed=active.Count==1;
+            return Primed;
+        }
+        internal void CancelPrime(){if(Primed)Cancel();}
         // The initial upload already runs synchronously in the constructor.
-        // Only CPU decoding runs on workers. A cancelled constructor must not
+        // Only decode and pixel checks run on workers. A cancelled constructor must not
         // leave bitmap locks behind for the next renderer or the fallback.
         internal void LoadFirst(Action<Decoded,bool> submit,Func<bool> cancelled){
             ResetQueue();
@@ -278,6 +306,8 @@ public sealed unsafe partial class Renderer {
             return true;
         }
         internal bool Fill(){
+            bool wasPrimed=Primed;
+            Primed=false;
             if(draining!=null){
                 if(!draining.IsCompleted)return false;
                 draining.GetAwaiter().GetResult();
@@ -286,8 +316,8 @@ public sealed unsafe partial class Renderer {
             // Decode into the existing bounded queue before committing any
             // video memory. Give the host a visibility check at the boundary.
             if(storage==Nil){
-                if(active.Count==0){
-                    ResetQueue();
+                if(active.Count==0 || wasPrimed){
+                    if(!wasPrimed)ResetQueue();
                     Schedule(PixelBudget);
                     if(active.Count==0)throw new InvalidDataException("Invalid texture budget.");
                 }
@@ -377,11 +407,16 @@ public sealed unsafe partial class Renderer {
         LoadTextures(null,true);
         BindScene();
     }
-    static volatile bool disableTiles;
+    static volatile bool disableTiles,disableUniform;
     internal bool Pooled {get{return tiles!=null;}}
     internal bool PoolLoading {get{return tiles!=null && tiles.Restoring && Parked;}}
     internal bool InterruptMapped(){return Parked && tiles!=null && tiles.InterruptMapped();}
     internal bool CheckBeforeMap {get{return Parked && tiles!=null && tiles.ReadyToMap;}}
+    internal bool WindowDecodePending {get{return tiles!=null && tiles.Primed;}}
+    internal bool PrimeWindowDecode(){
+        return Parked && nativeTiles && tiles!=null && MatchesSettings && tiles.Prime();
+    }
+    internal void CancelWindowDecode(){if(tiles!=null)tiles.CancelPrime();}
     static bool PoolFailure(Exception e){
         // Await each decode directly. Preserve explicit cancellation
         // and let a lost device go through the ordinary recovery path.
@@ -390,6 +425,17 @@ public sealed unsafe partial class Renderer {
     }
     void TryTiles(List<string> files,Func<bool> cancelled){
         if(Software || efficient || requestBc7 || disableTiles)return;
+        try{LoadTileBank(files,cancelled);}
+        catch(UniformMismatchException){
+            if(!DeviceHealthy)throw;
+            // Rebuild once without aliases. The original pool was sized for
+            // sharing and cannot safely take extra unique pages in-place.
+            disableUniform=true;
+            Method<Reset>(context,111)(context);
+            LoadTileBank(files,cancelled);
+        }
+    }
+    void LoadTileBank(List<string> files,Func<bool> cancelled){
         var bank=new TileScene(this,files);
         try{
             if(bank.Initialize(cancelled)){
@@ -399,7 +445,7 @@ public sealed unsafe partial class Renderer {
             }
             else disableTiles=true;
         }catch(Exception e){
-            if(!PoolFailure(e) || !DeviceHealthy)throw;
+            if(e is UniformMismatchException || !PoolFailure(e) || !DeviceHealthy)throw;
             disableTiles=true;
         }finally{
             if(bank!=null){
@@ -430,7 +476,8 @@ public sealed unsafe partial class Renderer {
             return true;
         }catch(Exception e){
             if(!PoolFailure(e))throw;
-            disableTiles=true;
+            if(e is UniformMismatchException)disableUniform=true;
+            else disableTiles=true;
             ReleaseScene();
             if(!DeviceHealthy)throw;
             return false;

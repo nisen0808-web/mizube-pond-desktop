@@ -101,30 +101,47 @@ internal sealed class WindowEvents43 : IDisposable {
     }
 }
 
-// One series per metric. Require both sustained growth and a sizeable change
-// since the first sample. Constant high allocations alone do not qualify.
+// One fixed-size accumulator per metric. Credit only new highs, once each.
+// A single allocation can supply at most a third of the required growth,
+// so even a large step followed by a little allocator jitter stays quiet.
 internal sealed class Growth45 {
     internal sealed class Series {
-        readonly long threshold;
-        long initial=-1,previous;
-        int rises;
-        internal Series(long increase){threshold=increase;}
+        readonly long threshold,stepLimit,drop;
+        long high=-1,credit;
+        int rises,quiet;
+        internal Series(long increase){
+            threshold=increase;
+            stepLimit=(increase+2)/3;
+            drop=Math.Max(1,increase/8);
+        }
+        int Reset(long value){
+            high=value;credit=0;rises=quiet=0;
+            return 0;
+        }
         internal int Add(long value){
-            if(value<0){initial=-1;rises=0;return 0;}
-            if(initial<0 || value<initial){previous=initial=value;rises=0;return 0;}
-            rises=value>previous?Math.Min(6,rises+1):0;
-            previous=value;
-            if(rises<3 || value-initial<threshold)return 0;
+            if(value<0 || high<0 || high-value>=drop)return Reset(value);
+            if(value>high){
+                credit=Math.Min(threshold,credit+Math.Min(stepLimit,value-high));
+                high=value;
+                rises=Math.Min(6,rises+1);
+                quiet=0;
+            }else{
+                // Preserve a slow staircase through flat samples and small
+                // dips. Once pressured, three quiet observations rebase it.
+                quiet=Math.Min(3,quiet+1);
+                if(quiet==3 && credit>=threshold)return Reset(value);
+            }
+            if(rises<3 || credit<threshold)return 0;
             return rises>=6?2:1;
         }
     }
     readonly Series gpu=new Series(256L<<20),memory=new Series(256L<<20),
                     handles=new Series(128),threads=new Series(8);
-    double previous;
+    double previous=-1;
     long expires;
     int level;
     internal void Add(double now,long video,long bytes,long count,long workers){
-        if(previous>0 && (now<=previous || now-previous>75)){
+        if(previous>=0 && (now<=previous || now-previous>=75)){
             gpu.Add(-1);memory.Add(-1);handles.Add(-1);threads.Add(-1);
         }
         previous=now;

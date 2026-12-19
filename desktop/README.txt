@@ -1,6 +1,6 @@
-Mizube Desktop 3.1 RC49   /   可重建源码与纹理
+Mizube Desktop 3.1 RC57   /   可重建源码与纹理
 
-详见 RC49.md，以下含历史开发记录。运行成品只需 Mizube.exe。
+详见 RC57.md，以下含历史开发记录。运行成品只需 Mizube.exe。
 本包已包含全部渲染纹理，无需下载第一版或使用第三方开发工具即可重新编译。
 
 在 Windows x64 下双击 Build.cmd，以系统的 C# 编译器生成 Mizube.exe。
@@ -18,7 +18,7 @@ assets 保留 72 张原 PNG。Build.rsp 列出当前使用的 60 张及预编译
 Panel27 和 Continuous29 统计的是窗口帧间隔，无法测量物理面板实际显示的帧数。
 运行前请先阅读 使用说明.txt。
 
-3.1 RC49 编译与验证
+3.1 RC57 编译与验证
 从解压后的源码目录依次执行
   Build.cmd
   Build.cmd test

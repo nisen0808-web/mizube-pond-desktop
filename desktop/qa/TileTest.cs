@@ -83,7 +83,7 @@ class TileTest {
         }
         if(pos!=count || aliases!=duplicate)throw new Exception("Incomplete tile coverage");
     }
-    static void CheckNative(Renderer r){
+    static void CheckNative(Renderer r,bool colorFallback=false){
         var images=(System.Collections.IDictionary)Get(Get(r,"tiles"),"images");
         int trimmed=0,saved=0,total=0,uniform=0;
         var backing=new System.Collections.Generic.HashSet<int>();
@@ -108,6 +108,8 @@ class TileTest {
             total+=count;
             if(skip!=0)saved+=skip-1;
             int duplicate=(int)Get(p.Value,"saved");
+            if(colorFallback && (duplicate!=0 || Get(p.Value,"cells")!=null))
+                throw new Exception("Unexpected color sharing after rejection on "+p.Key);
             ValidateRanges(p.Value,skip,offset,count,duplicate);
             uniform+=duplicate;
             for(int j=0;j<count-skip+(skip==0?0:1)-duplicate;j++)
@@ -118,7 +120,8 @@ class TileTest {
         Require(tiles==total-saved-uniform && backing.Count==tiles && backing.Contains(0) && backing.Contains(tiles-1),
             "non-overlapping backing, padding saves "+saved+", uniform colors save "+uniform+", pool "+tiles);
         if(Array.IndexOf(Environment.GetCommandLineArgs(),"--require-trim")>=0)
-            Require(saved==478 && uniform>=1300,"native top bands and uniform tiles");
+            Require(saved==478 && (colorFallback ? uniform==0 : uniform>=1300),
+                colorFallback ? "both top bands retained without color sharing" : "native top bands and uniform tiles");
         Require(trimmed==32 && images.Count==60 && !images.Contains("gsky"),"32 bounded sheets, all other chains intact");
     }
     static void CheckResize(string[] reference){
@@ -146,7 +149,10 @@ class TileTest {
             Require(!(bool)Get(r,"nativeTiles") && after>before,
                 "full mip storage restored, 64KiB tiles "+before+" -> "+after);
             Match(r,small,"1920x540 after shrink");
-            Call(r,"Park");Restore(r);
+            Call(r,"Park");
+            Require(!(bool)Call(r,"PrimeWindowDecode") && !Flag(r,"WindowDecodePending") &&
+                !Flag(r,"PoolLoading"),"non-native parked scene ignores window predecode");
+            Restore(r);
             Match(r,small,"1920x540 after refill");
             r.Resize(7680,2160);
             Require(Object.ReferenceEquals(full,Get(r,"tiles")),"size changes do not churn full pools");
@@ -162,6 +168,46 @@ class TileTest {
             Thread.Sleep(2);
         }
         if(!Flag(r,"PoolLoading") || !Flag(r,"Parked"))throw new Exception("wrong pending state");
+    }
+    static void CheckWindowDecode(Renderer r,string[] reference){
+        var bank=Get(r,"tiles");
+        var active=(System.Collections.IList)Get(bank,"active");
+        Require(!(bool)Call(r,"PrimeWindowDecode") && !Flag(r,"WindowDecodePending"),
+            "visible scene ignores window predecode");
+        // Cancel immediately, discard a completed result, then reuse one.
+        for(int pass=0;pass<3;pass++){
+            Call(r,"Park");
+            Require((bool)Call(r,"PrimeWindowDecode") && Flag(r,"WindowDecodePending") &&
+                Flag(r,"Parked") && active.Count==1,"one window predecode worker");
+            var slot=active[0];
+            var task=(System.Threading.Tasks.Task)Get(slot,"task");
+            long bytes=(long)Get(bank,"reserved");
+            Require(task!=null && bytes>0 && bytes<=96L*1024*1024 && bytes==(long)Get(slot,"bytes") &&
+                !(bool)Call(r,"PrimeWindowDecode") && active.Count==1 &&
+                Object.ReferenceEquals(Get(active[0],"task"),task) && (long)Get(bank,"reserved")==bytes,
+                "bounded predecode rejects duplicates without replacing the task");
+            if(pass!=0 && !task.Wait(30000))throw new Exception("window predecode timeout");
+            Require((IntPtr)Get(bank,"storage")==IntPtr.Zero && !Flag(r,"CheckBeforeMap") &&
+                Flag(r,"WindowDecodePending"),"predecode alone does not map GPU memory");
+            if(pass<2){
+                Call(r,pass==0?"CancelWindowDecode":"DropPool");
+                Require(Flag(r,"Parked") && !Flag(r,"WindowDecodePending") && !Flag(r,"PoolLoading") &&
+                    !Flag(r,"CheckBeforeMap") && (IntPtr)Get(bank,"storage")==IntPtr.Zero &&
+                    active.Count==0 && (long)Get(bank,"reserved")==0,
+                    pass==0?"window predecode canceled":"pool drop discards completed predecode");
+            }else{
+                AwaitBoundary(r);
+                Require(!Flag(r,"WindowDecodePending") && active.Contains(slot) &&
+                    Object.ReferenceEquals(Get(slot,"task"),task) &&
+                    (IntPtr)Get(bank,"storage")==IntPtr.Zero,
+                    "refill reuses predecode and still waits for the visibility check");
+            }
+            Restore(r);
+            Require(!Flag(r,"WindowDecodePending") && !Flag(r,"CheckBeforeMap") &&
+                active.Count==0 && Object.ReferenceEquals(bank,Get(r,"tiles")),
+                "no predecode state left after refill");
+        }
+        Match(r,reference,"window predecode and recovery");
     }
     static void CheckInterrupt(Renderer r,string[] reference){
         var type=typeof(Renderer).Assembly.GetType("Host").GetNestedType("Runner",F);
@@ -180,6 +226,15 @@ class TileTest {
                     !(bool)Get(host,"waking") && (long)Get(bank,"reserved")==0 &&
                     (int)Get(bank,"loaded")+((System.Collections.IList)Get(bank,"pending")).Count==60,
                     "interrupted pool hidden, unfinished work requeued");
+                long lastCost=long.MaxValue;
+                var queued=new System.Collections.Generic.HashSet<string>();
+                foreach(object slot in (System.Collections.IList)Get(bank,"pending")){
+                    long cost=(long)Get(slot,"cost");
+                    if(cost>lastCost || Get(slot,"task")!=null || !queued.Add((string)Get(slot,"file")))
+                        throw new Exception("Invalid priority or duplicate task in interrupted queue");
+                    lastCost=cost;
+                }
+                Require(queued.Count>0,"unfinished decodes requeued once in descending cost order");
                 if(pass==0){
                     Invoke(host,"ExpireInterrupted",11);
                     Require(!Flag(r,"PoolLoading") && Flag(r,"Parked"),"bounded window grace expires");
@@ -190,9 +245,34 @@ class TileTest {
             }
         }finally{Set(host,"renderer",null);((IDisposable)host).Dispose();}
     }
-    static void Run(bool required){
+    static bool Disabled(string field){
+        return (bool)typeof(Renderer).GetField(field,BindingFlags.NonPublic|BindingFlags.Static).GetValue(null);
+    }
+    static void CheckColorFallback(string[] reference,string stage){
+        using(var fallback=Create()){
+            Require(Disabled("disableUniform") && !Disabled("disableTiles") &&
+                Flag(fallback,"Pooled") && Flag(fallback,"DeviceHealthy"),
+                stage+" retains tiled textures without color sharing");
+            CheckNative(fallback,true);
+            Match(fallback,reference,stage);
+            Call(fallback,"Park");
+            Restore(fallback);
+            CheckNative(fallback,true);
+            Match(fallback,reference,stage+" after refill");
+        }
+    }
+    static void Run(bool required,bool staleIndex){
         string[] reference;
         using(var normal=new Renderer(IntPtr.Zero,7680,2160))reference=Frames(normal);
+        if(staleIndex){
+            // Separate build only. In a copy of the generated matte index,
+            // replace the first '.' at or after cell 240 with 'Z'. This
+            // preserves the owner graph but an RGB image cannot be transparent.
+            Require(!Disabled("disableUniform") && !Disabled("disableTiles"),
+                "first tiled load starts with both optimizations enabled");
+            CheckColorFallback(reference,"stale index at first load");
+            return;
+        }
         using(var r=Create()){
             if(!Flag(r,"Pooled")){
                 if(required)throw new Exception("Tile support required for this test");
@@ -202,6 +282,7 @@ class TileTest {
             }
             CheckNative(r);
             Match(r,reference,"initial");
+            CheckWindowDecode(r,reference);
             Call(r,"DropPool");
             Require(!Flag(r,"Parked") && Flag(r,"Pooled"),"accidental drop while playing ignored");
             var device=Get(r,"device");
@@ -234,6 +315,25 @@ class TileTest {
             CheckInterrupt(r,reference);
             Call(r,"Park");
             var queue=(System.Collections.IList)Get(Get(r,"tiles"),"order");
+            // Losing the window race must discard even a failed speculative
+            // task. A confirmed refill below must still reach its own decoder.
+            var first=queue[0];
+            var path=(string)Get(first,"file");
+            Set(first,"file","missing-for-window-predecode-test.png");
+            Require((bool)Call(r,"PrimeWindowDecode"),"queue missing predecode asset");
+            var bad=(System.Threading.Tasks.Task)Get(first,"task");
+            if(bad==null || !SpinWait.SpinUntil(()=>bad.IsCompleted,30000) || !bad.IsFaulted)
+                throw new Exception("predecode fault fixture failed");
+            Call(r,"CancelWindowDecode");
+            Set(first,"file",path);
+            var cleanup=(System.Threading.Tasks.Task)Get(Get(r,"tiles"),"draining");
+            Require(cleanup!=null && cleanup.Wait(30000) && Flag(r,"Pooled") &&
+                Flag(r,"Parked") && !Flag(r,"PoolLoading") && !Flag(r,"WindowDecodePending") &&
+                (long)Get(Get(r,"tiles"),"reserved")==0,
+                "cancelled predecode fault drains without mapping or dropping the renderer");
+            Restore(r);
+            Match(r,reference,"recovery after cancelled predecode fault");
+            Call(r,"Park");
             var fault=queue[4];
             fault.GetType().GetField("file",F).SetValue(fault,"missing-for-decoder-test.png");
             var timeout=Stopwatch.StartNew();
@@ -272,15 +372,14 @@ class TileTest {
                     Thread.Sleep(2);
                 }
                 Require(Flag(r,"Parked") && Flag(r,"DeviceHealthy"),"color mismatch never bound");
-                using(var fallback=Create()){
-                    Require(!Flag(fallback,"Pooled"),"color mismatch chooses ordinary textures");
-                    Match(fallback,reference,"color mismatch fallback");
-                }
+                Require(Disabled("disableUniform") && !Disabled("disableTiles"),
+                    "color mismatch disables only uniform sharing");
+                CheckColorFallback(reference,"color mismatch fallback");
             }
         }
     }
     [STAThread] static int Main(string[] args){
-        try{Run(Array.IndexOf(args,"--required")>=0);return 0;}
+        try{Run(Array.IndexOf(args,"--required")>=0,Array.IndexOf(args,"--stale-index")>=0);return 0;}
         catch(Exception e){Console.Error.WriteLine(e);return 1;}
     }
 }
