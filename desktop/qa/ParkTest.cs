@@ -148,8 +148,9 @@ class ParkTest {
             clear>=observed+.18 && clear<=Now(run)+.18,
             "a delayed survey still waits 180 ms from the first clear observation");
         double now=clear-.18;
+        Set(run,"powerPoll",clear+1);
         double beforeDelay=Now(run);
-        double delay=(double)Call(run,"WindowHoldDelay",now);
+        double delay=(double)Call(run,"CoveredDelay60",clear);
         double afterDelay=Now(run);
         Require(delay>=Math.Max(0,clear-afterDelay) && delay<=Math.Max(0,clear-beforeDelay),
             "window wait uses the remaining time to the deadline");
@@ -198,17 +199,54 @@ class ParkTest {
         if(drain!=null && !drain.Wait(30000))throw new TimeoutException("menu cleanup");
         var size=view.GetType().GetProperty("bounds",All);
         size.SetValue(view,new Rectangle(box.X,box.Y,1920,540),null);
-        Call(run,"SurveyWindows",now+12,true);Call(run,"PrepareWindowResume",now+12);
+        Require(Math.Abs((double)Get(run,"primeAfter")-now-16.15)<.00001,"second cancellation backs off for ten seconds");
+        Call(run,"SurveyWindows",now+18,true);Call(run,"PrepareWindowResume",now+18);
         Require(!Prepared(r) && (long)Get(bank,"reserved")==0,
             "smaller desktop skips the native predecode");
         size.SetValue(view,box,null);
-        Call(run,"PrepareWindowResume",now+12.01);
+        Call(run,"PrepareWindowResume",now+18.01);
         Require(Prepared(r),"restored native size eligible for the next clear scan");
         Call(run,"Toggle");
         Require(!Prepared(r) && Parked(r) && (IntPtr)Get(bank,"storage")==IntPtr.Zero,
             "manual pause cancels provisional work");
     }
+    static void EventSleep65(){
+        var key=@"Local\Mizube.IdleQA."+Guid.NewGuid().ToString("N");
+        var type=typeof(Host).Assembly;
+        using(var stop=new EventWaitHandle(false,EventResetMode.ManualReset))
+        using(var menu=new EventWaitHandle(false,EventResetMode.AutoReset))
+        using(var run=(IDisposable)New("Runner",false,stop,menu)){
+            var lease=type.GetType("SaverLease",true);
+            var desk=Activator.CreateInstance(lease,All,null,new object[]{key},null);
+            Set(run,"desktopLease",desk);
+            var power=Activator.CreateInstance(type.GetType("DesktopPower",true));
+            Set(run,"power",power);
+            var idle=Activator.CreateInstance(type.GetType("IdleSignals60",true),All,null,new object[]{key,stop,menu},null);
+            Set(run,"idle60",idle);
+            Call(power,"Survey");
+            foreach(string prop in new[]{"locked","disconnected","off","sleeping"})Set(power,prop,false);
+            bool signals=(bool)power.GetType().GetProperty("SaverSignalsReady26",All).GetValue(power,null);
+            Require((bool)Call(desk,"TryDrawing"),"first draw");
+            using(var saver=(IDisposable)Activator.CreateInstance(lease,All,null,new object[]{key},null)){
+                Require((bool)Call(saver,"TrySaver") && (bool)Call(idle,"Changed"),"enter signal");
+                Require((bool)Call(run,"YieldToSaver",10d) && !(bool)Call(saver,"DrawingPresent"),"handoff");
+                Require((double)Get(run,"leasePoll")==10+(signals?2:.25),"saver fallback seconds "+(signals?2:.25));
+            }
+            for(int i=0;i<10 && (double)Get(run,"leasePoll")!=0;i++){
+                Call(run,"Rest60",.1);Application.DoEvents();
+            }
+            Require((double)Get(run,"leasePoll")==0 && !(bool)Call(run,"YieldToSaver",10.02) &&
+                (bool)Call(desk,"DrawingPresent"),"exit notice preempts deadline");
+            double now=Now(run);
+            Set(run,"powerPoll",now+1);
+            double wait=(double)Call(run,"CoveredDelay60",now+1);
+            Require(wait>.25 && wait<=.8,"covered deadline 800 ms");
+            Set(run,"releaseAt",now+.05);
+            Require((double)Call(run,"CoveredDelay60",now+1)<=.051,"release not delayed by idle wait");
+        }
+    }
     static void Run(){
+        EventSleep65();
         SaverDuringWake(false);SaverDuringWake(true);
         using(var stop=new EventWaitHandle(false,EventResetMode.ManualReset))
         using(var activate=new EventWaitHandle(false,EventResetMode.AutoReset))

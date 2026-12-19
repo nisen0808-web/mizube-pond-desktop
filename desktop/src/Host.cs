@@ -453,6 +453,20 @@ public static partial class Host
         // The saver runs on its own desktop. Give it sole use of the texture set.
         SaverLease desktopLease;
         double leasePoll,saverSleepUntil;
+        IdleSignals60 idle60;
+        readonly Switches62 switches62=new Switches62();
+        bool pendingMenu60;
+        bool Listening60 {get{return idle60!=null && idle60.Ready && power!=null && power.SaverSignalsReady26;}}
+        bool Rest60(double seconds){
+            if(idle60==null || !idle60.Ready)return false;
+            if(recording!=null)seconds=Math.Min(seconds,samplePoll-clock.Now);
+            if(seconds<=0)return true;
+            uint result=idle60.Wait(seconds);
+            if(result==IdleSignals60.Menu)pendingMenu60=true;
+            if(result==IdleSignals60.Notice)leasePoll=0;
+            if(result==IdleSignals60.Failed)leasePoll=0;
+            return result!=IdleSignals60.Failed;
+        }
         bool yielding;
         // Set only on a fresh, successful handoff. A failed attempt to
         // reacquire the lease must not put the desktop into a long wait.
@@ -518,6 +532,10 @@ public static partial class Host
                     if(!replacement.Busy){
                         desktopLease.LeaveDrawing();
                         saverMayRest26=true;
+                        if(Listening60 && !power.Changed && !waking && !replacement.Pending){
+                            leasePoll=now+2;
+                            if(saverSleepUntil>now)leasePoll=Math.Min(leasePoll,saverSleepUntil);
+                        }
                     }
                 }else if(yielding && !replacement.Busy && desktopLease.TryDrawing()){
                     parkedHandoff33=false;
@@ -596,7 +614,7 @@ public static partial class Host
                 (replacement.Pending || renderer.PoolLoading);}
         }
         // A returning app can interrupt uploads after the pool has already
-        // been allocated. Keep that partial scene hidden for one second.
+        // been allocated. Cap reuse across a burst of interruptions.
         // Repeated polls while covered never extend the deadline.
         double releaseAt;
         void InterruptForWindow(double now){
@@ -605,11 +623,12 @@ public static partial class Host
                !renderer.MatchesSettings || keepWarm || !CanPark())return;
             if(!renderer.InterruptMapped())return;
             waking=false;
-            releaseAt=now+1;
+            releaseAt=switches62.Interrupted(now,Constrained62());
+            if(releaseAt<=now){PauseReload();return;}
             replacement.CancelForPause();
         }
         void ExpireInterrupted(double now){
-            if(releaseAt>0 && now>=releaseAt)PauseReload();
+            if(releaseAt>0 && (now>=releaseAt || Constrained62()))PauseReload();
         }
         void PauseReload(){
             releaseAt=0;
@@ -846,7 +865,11 @@ public static partial class Host
                 still54.Place(bounds,true);
             }catch{DropStill54();throw;}
         }
+        void ClearSwitches62(){switches62.Reset();primeAfter=0;}
+        bool Constrained62(){return (renderer!=null && renderer.Pressure36) ||
+            (power!=null && (power.Hidden || power.Limit>0));}
         void Release() {
+            ClearSwitches62();
             DropStill54();
             releaseAt=0;
             waking=false;parkAt=0;
@@ -858,6 +881,7 @@ public static partial class Host
             if(layer!=null){layer.Dispose();layer=null;}
         }
         void LeaveForSaver(){
+            ClearSwitches62();
             // A saver always takes priority over the ordinary handle guard.
             // No second copy of the scene may remain resident during handoff.
             if(!preview && renderer!=null && renderer.DetachForSaver()){
@@ -975,6 +999,13 @@ public static partial class Host
             if(++tries>(FromLogin?46:14))throw new InvalidOperationException("动态桌面未能启动，原壁纸保持不变。\n请确认资源管理器正常运行，并从已解压的文件夹打开程序。\n\n"+e.Message,e);
             retry=clock.Now+(FromLogin?2.0:tries<=3?.28:1.0);
         }
+        double CoveredDelay60(double deadline){
+            double t=clock.Now;
+            if(releaseAt>0)deadline=Math.Min(deadline,releaseAt);
+            if(parkAt>0 && !keepWarm && renderer!=null && !renderer.Parked)deadline=Math.Min(deadline,parkAt);
+            if(power!=null)deadline=Math.Min(deadline,powerPoll);
+            return Remaining32(t,events43.Next(deadline),.8);
+        }
         void Hold(double now,double wait){
             if(!preview && layer!=null && renderer!=null){
                 if(waking)PauseReload();
@@ -995,6 +1026,10 @@ public static partial class Host
                     }
                 }
             }
+            // WinEvent, power, saver, menu and stop can all preempt this deadline.
+            if(!preview && (windowPaused || covered) && (covered || !needsStill) && wait==.25 &&
+               Listening60 && events43.Ready && !power.Hidden && !power.Changed && !replacement.Pending &&
+               Rest60(CoveredDelay60(Math.Min(poll,windowPoll))))return;
             // Preserve the next coverage deadline and let Stop wake a covered desktop.
             if(!preview && windowPaused && !needsStill && (power==null || !power.Hidden) && wait>0 && wait<=.25){
                 // An early GUI wake must not restart the entire poll interval.
@@ -1035,7 +1070,7 @@ public static partial class Host
                 var old=renderer;renderer=fresh;old.Dispose();
                 preferWarmUntil=clock.Now+ReuseWindow;
             }
-            waking=false;parkAt=0;width=size.Width;height=size.Height;
+            ClearSwitches62();waking=false;parkAt=0;width=size.Width;height=size.Height;
             replacement.Invalidate(clock.Now,renderer.MatchesSettings);
             needsStill=renderer.Occluded && power!=null;dirty=false;
             if(renderer.Occluded)nextProbe=clock.Now+.25;
@@ -1106,8 +1141,10 @@ public static partial class Host
             covered=ScanWindows(layer.desk.iconRoot,workArea,pauseOnWindow,shortScan,out mostlyCovered,out any);
             // Count from the first clear observation. A slow display survey or
             // enumeration must not consume the confirmation interval.
-            if(windowPaused && !any && !menuOpen && resumeAfter==0)
+            if(windowPaused && !any && !menuOpen && resumeAfter==0){
                 now=Math.Max(now,clock.Now);
+                windowPoll=now+WindowEvents43.Interval(pauseOnWindow,events43.Ready);
+            }
             windowPaused=HoldForWindows(now,any,menuOpen);
             windowPoll=PollDeadline32(now,windowPoll,resumeAfter,windowPaused);
         }
@@ -1122,7 +1159,7 @@ public static partial class Host
             }else if(renderer.WindowDecodePending){
                 renderer.CancelWindowDecode();
                 // A transient gap in a busy stack must not loop speculative decodes.
-                primeAfter=now+5;
+                primeAfter=switches62.Cancelled(now);
             }
         }
         static bool CanStopAtApp(bool enabled,bool still,bool menuOpen,bool logging){
@@ -1160,7 +1197,10 @@ public static partial class Host
             if(!preview) {
                 if(stop.WaitOne(0)){End();return;}
                 if(recording!=null && now>=samplePoll){SamplePerformance(now);samplePoll=now+1;}
-                if(activate.WaitOne(0) && !yielding)ShowMenu();
+                if(idle60!=null && idle60.Changed())leasePoll=0;
+                bool show=activate.WaitOne(0) || pendingMenu60;
+                pendingMenu60=false;
+                if(show && !yielding)ShowMenu();
             }
             // No periodic battery query is needed without a device on a
             // subscribed desktop. Never suppress a delivered state change.
@@ -1186,6 +1226,8 @@ public static partial class Host
             if(power!=null && power.Hidden && still54!=null)DropStill54();
             if(HoldDark27(now))return;
             if(YieldToSaver(now)){
+                if(leasePoll>now && Listening60 && !power.Changed && !replacement.Pending &&
+                   Rest60(leasePoll-clock.Now))return;
                 if(saverMayRest26 && !preview && renderer==null && layer==null &&
                    power!=null && power.Hidden && power.SaverSignalsReady26 &&
                    !power.Changed && !waking && !replacement.Pending &&
@@ -1207,6 +1249,8 @@ public static partial class Host
                 // desktop. The message queue can still wake us immediately.
                 if(covered && (renderer==null || renderer.Parked) && events43.Take(now))retry=now;
                 if(now<retry && covered && (renderer==null || renderer.Parked) && !replacement.Busy){
+                    if(Listening60 && events43.Ready && !power.Changed &&
+                       Rest60(CoveredDelay60(retry)))return;
                     clock.Rest(Math.Min(.25,retry-now));return;
                 }
                 if(now<retry || replacement.Busy){clock.Wait(.10);return;}
@@ -1362,6 +1406,7 @@ public static partial class Host
                 try{using(var process=Process.GetCurrentProcess())process.PriorityClass=ProcessPriorityClass.BelowNormal;}
                 catch(Win32Exception){}catch(InvalidOperationException){}catch(UnauthorizedAccessException){}
                 BuildTray();
+                idle60=new IdleSignals60(Key,stop,activate);
                 // Per-process readiness for an explicit version switch. A hidden
                 // desktop can acknowledge the first successful coverage survey.
                 using(var self=Process.GetCurrentProcess()){
@@ -1377,6 +1422,7 @@ public static partial class Host
         }
         public void Dispose(){
             ending=true;
+            if(idle60!=null)idle60.Dispose();
             if(ready57!=null)ready57.Dispose();
             operations51.Dispose();
             events43.Dispose();

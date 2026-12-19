@@ -113,6 +113,7 @@ public sealed unsafe partial class Renderer {
         double t=Math.Round((seconds%300+300)%300,9)%300;
         bool viewPano39=Panorama;
         if(viewWidth39!=width || viewHeight39!=height || pano39!=viewPano39){
+            if(plate64!=Nil)FreeLayers64();
             double k=viewPano39?Math.Min(width/15360.0,height/4320.0):Math.Max(width/15360.0,height/4320.0);
             scaleX=(float)(k*15360/width);scaleY=(float)(k*4320/height);
             // At twice the native scene size the dog's 1:1 face texture should
@@ -131,7 +132,8 @@ public sealed unsafe partial class Renderer {
         setBlend(context,Nil,null,0xffffffffu);
         UpdateSky(skySeconds);
         if(scaleX<.99999||scaleY<.99999){layer=4;Sprite("plate",0,0,15360,4320);}
-        layer=1;Sprite("plate",0,0,15360,4320);
+        layer=1;
+        if(!DrawLayers64(t,skySeconds,vsync))Sprite("plate",0,0,15360,4320);
         setBlend(context,blend,null,0xffffffffu);
         layer=0;
         Field(t);

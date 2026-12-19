@@ -109,7 +109,7 @@ internal sealed class PerformanceLog {
                 commitFree=MiB(page*Math.Max(0,(double)m.limit.ToUInt64()-m.commit.ToUInt64()));
             }
             long dedicated,shared;
-            bool gpu=GpuMemorySample.TryRead(p.Id,out dedicated,out shared);
+            bool gpu=GpuMemorySample.ForLog59(p.Id,out dedicated,out shared);
             row=String.Join(",",DateTime.UtcNow.ToString("o",CultureInfo.InvariantCulture),
                 p.Id.ToString(),frames,cpuText,system,MiB(p.PrivateMemorySize64),MiB(p.WorkingSet64),
                 MiB(p.PeakWorkingSet64),p.HandleCount.ToString(),p.Threads.Count.ToString(),free,commitFree,

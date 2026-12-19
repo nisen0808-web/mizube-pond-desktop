@@ -116,14 +116,65 @@ internal sealed class AutoLaunch
         Entry link=Inspect(Shortcut);
         return link.state==State.Current && link.owner==Owner;
     }
-    // The paired settings window may upgrade an existing link only. A user
-    // who removed the shortcut while that window was open has opted out.
-    internal Action PrepareUpdate(){
-        Entry observed=Inspect(Shortcut);
-        if(observed.state!=State.Current && observed.state!=State.Moved)
-            throw new IOException("仅能更新已有的同版或旧版 Mizube 登录快捷方式。");
-        return delegate{Apply(true,true,observed);};
+    // A byte-for-byte snapshot also covers shortcut fields outside Inspect,
+    // such as user-assigned hotkeys and window settings. Never execute a link.
+    internal sealed class Update63 {
+        readonly AutoLaunch login;
+        readonly Entry prior;
+        readonly byte[] original;
+        byte[] installed;
+        internal string OldTarget {get{return prior.target;}}
+        internal string NewTarget {get{return login.path;}}
+        internal Update63(AutoLaunch login){
+            this.login=login;
+            prior=login.Inspect(login.Shortcut);
+            if(prior.state!=State.Current && prior.state!=State.Moved)
+                throw new IOException("仅能更新已有的同版或旧版 Mizube 登录快捷方式。");
+            original=Snapshot(login.Shortcut);
+            if(!prior.Matches(login.Inspect(login.Shortcut)))
+                throw new IOException("登录项已变化，请重新核对。");
+        }
+        static byte[] Snapshot(string file){
+            if((File.GetAttributes(file)&FileAttributes.ReparsePoint)!=0)
+                throw new IOException("不替换重定向的启动文件。");
+            using(var stream=File.OpenRead(file)){
+                if(stream.Length<=0 || stream.Length>1024*1024)
+                    throw new IOException("启动快捷方式大小异常。");
+                using(var reader=new BinaryReader(stream))return reader.ReadBytes((int)stream.Length);
+            }
+        }
+        bool Unchanged(byte[] expected){
+            if(!File.Exists(login.Shortcut))return false;
+            byte[] now=Snapshot(login.Shortcut);
+            if(expected.Length!=now.Length)return false;
+            for(int i=0;i<now.Length;i++)if(now[i]!=expected[i])return false;
+            return true;
+        }
+        // Called only after the replacement .lnk was checked in isolation.
+        internal void Replace(string pending){
+            byte[] next=Snapshot(pending);
+            if(!Unchanged(original))throw new IOException("登录快捷方式已变化，请重新核对。");
+            File.Replace(pending,login.Shortcut,null);
+            installed=next;
+        }
+        internal void Commit(){
+            if(!Unchanged(original))throw new IOException("登录快捷方式已变化，请重新核对。");
+            login.Apply(true,true,prior,this);
+        }
+        internal bool Current(){return login.UpToDate() && Unchanged(installed??original);}
+        internal void Undo(){
+            if(installed==null || !Unchanged(installed))return;
+            string tmp=Path.Combine(Path.GetDirectoryName(login.Shortcut),"Mizube-"+Guid.NewGuid().ToString("N")+".tmp");
+            try{
+                using(var file=new FileStream(tmp,FileMode.CreateNew,FileAccess.Write,FileShare.None))
+                    file.Write(original,0,original.Length);
+                if(!Unchanged(installed))return;
+                File.Replace(tmp,login.Shortcut,null);
+                if(!Unchanged(original))throw new IOException("未能确认原登录快捷方式。");
+            }finally{if(File.Exists(tmp))File.Delete(tmp);}
+        }
     }
+    internal Update63 PrepareUpdate(){return new Update63(this);}
     // Inspect the owned link only. Never resolve, execute or query a target
     // on a different drive just to display the version recorded on the link.
     internal string LoginReport(){
@@ -164,7 +215,7 @@ internal sealed class AutoLaunch
     }
     internal bool ConfigureDefault(){return Apply(true,true);}
     internal void Set(bool enabled){Apply(enabled,false);}
-    bool Apply(bool enabled,bool automatic,Entry? expected=null) {
+    bool Apply(bool enabled,bool automatic,Entry? expected=null,Update63 transaction=null) {
         MarkerWarning=null;
         Entry before=Inspect(Shortcut);
         if(expected.HasValue && !expected.Value.Matches(before))
@@ -192,7 +243,8 @@ internal sealed class AutoLaunch
             if(before.state==State.Missing) File.Move(pending,Shortcut);
             else {
                 if(!before.Matches(Inspect(Shortcut)))throw new IOException("启动设置已变化，请重新打开菜单。");
-                File.Replace(pending,Shortcut,null);
+                if(transaction==null)File.Replace(pending,Shortcut,null);
+                else transaction.Replace(pending);
             }
             if(!saved.Matches(Inspect(Shortcut)))throw new IOException("未能保存登录自启动设置。");
         }finally{if(File.Exists(pending))File.Delete(pending);}

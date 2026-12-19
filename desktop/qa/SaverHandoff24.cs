@@ -47,12 +47,22 @@ static class SaverHandoff24 {
         }
         public void Dispose(){if(Handle!=IntPtr.Zero)DestroyHandle();}
     }
+    static long firstPrivate65,peakPrivate65,lastPrivate65;
+    static TimeSpan firstCpu65;
     static int Sample(Process self,string label,int cycle){
         Thread.Sleep(250);
         object[] values={self.Id,0L,0L};
         bool measured=(bool)memory.Invoke(null,values);
         self.Refresh();
         int handles=self.HandleCount;
+        long bytes=self.PrivateMemorySize64;
+        if(label=="initial")firstCpu65=self.TotalProcessorTime;
+        if(label=="resumed"){
+            if(cycle==0)firstPrivate65=bytes;
+            peakPrivate65=Math.Max(peakPrivate65,bytes);lastPrivate65=bytes;
+        }
+        Console.WriteLine("privateMiB={0:F2} totalCpuMsSinceInitial={1:F1}",bytes/1048576.0,
+            (self.TotalProcessorTime-firstCpu65).TotalMilliseconds);
         if(label=="resumed" && cycle==0)baseline=handles;
         Console.WriteLine("{0}={1} handles={2} threads={3} dedicatedMiB={4} sharedMiB={5}",label,cycle,
             handles,self.Threads.Count,measured?((long)values[1]/1048576.0).ToString("F2"):"NA",
@@ -143,6 +153,12 @@ static class SaverHandoff24 {
                 Check(scene==(double)Get(run,"position") && sky==(double)Get(run,"skyPosition"),"Clocks advanced");
                 last=Sample(self,"resumed",i);
             }
+            Console.WriteLine("resumed privateMiB first={0:F2} last={1:F2} max={2:F2}",
+                firstPrivate65/1048576.0,lastPrivate65/1048576.0,peakPrivate65/1048576.0);
+            if(modern && rounds>=6){
+                Check(last-baseline<100,"Repeated handoffs retained >=100 handles");
+                Check(lastPrivate65-firstPrivate65<256L*1048576,"Repeated handoffs retained >=256 MiB");
+            }
             Console.WriteLine("PASS warmup=1 cycles={0} reused={1} handlesDelta={2} matchingFrames={3}",
                 rounds,modern,last-baseline,rounds+2);
             if(modern)EdgeCases(run,desk,window,key,self);
@@ -213,8 +229,8 @@ static class SaverHandoff24 {
             Check(args.Length>=1 && args.Length<=2 && rounds>=1 && rounds<=64,"Expected binary [1..64 cycles]");
             app=Assembly.LoadFrom(Path.GetFullPath(args[0]));
             string version=FileVersionInfo.GetVersionInfo(app.Location).ProductVersion;
-            modern=version=="3.1.0-rc.57";
-            Check(modern || version=="3.1.0-rc.23","Expected RC23 or RC57");
+            modern=version=="3.1.0-rc.65";
+            Check(modern || version=="3.1.0-rc.23","Expected RC23 or RC65");
             Console.WriteLine("version="+version+" hidden=7680x2160");
             draw=app.GetType("Renderer",true).GetMethod("Draw",new Type[]{typeof(double),typeof(double),typeof(bool)});
             memory=app.GetType("GpuMemorySample",true).GetMethod("TryRead",F);

@@ -101,12 +101,16 @@ internal sealed class WindowEvents43 : IDisposable {
     }
 }
 
-// One fixed-size accumulator per metric. Credit only new highs, once each.
+// Each metric has both a short accumulator and a fixed floor history.
 // A single allocation can supply at most a third of the required growth,
 // so even a large step followed by a little allocator jitter stays quiet.
 internal sealed class Growth45 {
     internal sealed class Series {
         readonly long threshold,stepLimit,drop;
+        // At the normal 30 s cadence, compare twelve one-minute lows.
+        // Re-pair on each poll so the result does not depend on phase.
+        readonly long[] history=new long[24];
+        int head,used;
         long high=-1,credit;
         int rises,quiet;
         internal Series(long increase){
@@ -118,7 +122,7 @@ internal sealed class Growth45 {
             high=value;credit=0;rises=quiet=0;
             return 0;
         }
-        internal int Add(long value){
+        int Short58(long value){
             if(value<0 || high<0 || high-value>=drop)return Reset(value);
             if(value>high){
                 credit=Math.Min(threshold,credit+Math.Min(stepLimit,value-high));
@@ -134,20 +138,62 @@ internal sealed class Growth45 {
             if(rises<3 || credit<threshold)return 0;
             return rises>=6?2:1;
         }
+        long Low58(int offset){
+            int i=(head+offset)%history.Length;
+            return Math.Min(history[i],history[(i+1)%history.Length]);
+        }
+        internal int Add(long value){
+            int fast=Short58(value);
+            if(value<0){head=used=0;return 0;}
+            history[head]=value;
+            head=(head+1)%history.Length;
+            if(used<history.Length)used++;
+            if(fast!=0 || used<history.Length)return fast;
+            long floor=Low58(0),last=Low58(22);
+            if(last-floor<threshold || last<=Low58(20))return 0;
+            // A single step followed by jitter cannot supply the full
+            // increase. Charge pullbacks in full; bound credit on the way up.
+            long net=0;
+            int advances=0;
+            for(int i=2;i<24;i+=2){
+                long next=Low58(i);
+                if(next>floor)advances++;
+                net=Math.Max(0,net+Math.Min(stepLimit,next-floor));
+                floor=next;
+            }
+            if(advances<6 || net<threshold)return 0;
+            return advances>=9?2:1;
+        }
     }
     readonly Series gpu=new Series(256L<<20),memory=new Series(256L<<20),
                     handles=new Series(128),threads=new Series(8);
-    double previous=-1;
-    long expires;
-    int level;
-    internal void Add(double now,long video,long bytes,long count,long workers){
-        if(previous>=0 && (now<=previous || now-previous>=75)){
-            gpu.Add(-1);memory.Add(-1);handles.Add(-1);threads.Add(-1);
+    // One writer per channel. A late or missing video counter must never
+    // invalidate the private-memory history or refresh its expiration.
+    sealed class Signal59 {
+        double previous=-1;
+        long expires;
+        int level;
+        internal bool Stale(double now){return previous>=0 && (now<=previous || now-previous>=75);}
+        internal void Publish(double now,int value){
+            previous=now;
+            Volatile.Write(ref level,value);
+            Interlocked.Exchange(ref expires,(long)((now+75)*1000));
         }
-        previous=now;
-        int n=Math.Max(Math.Max(gpu.Add(video),memory.Add(bytes)),Math.Max(handles.Add(count),threads.Add(workers)));
-        Volatile.Write(ref level,n);
-        Interlocked.Exchange(ref expires,(long)((now+75)*1000));
+        internal int Level(double now){return now*1000<Interlocked.Read(ref expires)?Volatile.Read(ref level):0;}
     }
-    internal int Level(double now){return now*1000<Interlocked.Read(ref expires)?Volatile.Read(ref level):0;}
+    readonly Signal59 system=new Signal59(),graphics=new Signal59();
+    internal void AddProcess59(double now,long bytes,long count,long workers){
+        if(system.Stale(now)){
+            memory.Add(-1);handles.Add(-1);threads.Add(-1);
+        }
+        system.Publish(now,Math.Max(memory.Add(bytes),Math.Max(handles.Add(count),threads.Add(workers))));
+    }
+    internal void AddVideo59(double now,long video){
+        if(graphics.Stale(now))gpu.Add(-1);
+        graphics.Publish(now,gpu.Add(video));
+    }
+    internal void Add(double now,long video,long bytes,long count,long workers){
+        AddVideo59(now,video);AddProcess59(now,bytes,count,workers);
+    }
+    internal int Level(double now){return Math.Max(system.Level(now),graphics.Level(now));}
 }

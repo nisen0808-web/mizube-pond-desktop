@@ -103,6 +103,7 @@ public sealed unsafe partial class Renderer {
         }
     }
     void FreeSky(){
+        FreeLayers64();
         Drop(ref skyView);Drop(ref skyTarget);
         Drop(ref nextSkyView);Drop(ref nextSkyTarget);
     }

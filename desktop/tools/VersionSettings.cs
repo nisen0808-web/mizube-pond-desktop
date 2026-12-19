@@ -3,6 +3,7 @@ using System.Drawing;
 using System.IO;
 using System.Diagnostics;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Security.Principal;
 using System.Security.Cryptography;
 using System.Runtime.InteropServices;
@@ -58,27 +59,48 @@ internal sealed class VersionSettings {
     // Capture the selections displayed to the user. Refuse concurrent edits;
     // never repair a missing link or activate a disabled/foreign screen saver.
     internal Action Prepare(){
+        var apply=Prepare63();
+        return delegate{apply(null).GetAwaiter().GetResult();};
+    }
+    // On the UI thread, hold the checked binaries open through the optional
+    // asynchronous desktop switch. All shell link work stays on the STA.
+    internal Func<Func<Task<string>>,Task<string>> Prepare63(){
         Selection before=read();
         Require(!before.Managed,"屏保由系统策略管理，已保留原设置。");
         Require(before.Active=="1" && Same(Path.GetFileName(before.Path),"Mizube.scr"),
                 "仅更新已启用的 Mizube 屏保。请先在 Windows 选择本程序。");
         Require(CanUpgrade(Product(before.Path)),"屏保版本较新或无法识别，已保留原设置。");
-        Action updateLogin=Login.PrepareUpdate();
-        return delegate {
+        AutoLaunch.Update63 link=Login.PrepareUpdate();
+        Require(Same(link.NewTarget,Path.GetFullPath(Exe)),"目标程序与屏保必须放在同一个版本目录。");
+        Require(CanUpgrade(Product(link.OldTarget)),"原自启目标的版本较新或无法识别，已保留原设置。");
+        bool consumed=false;
+        return async switchDesktop=>{
+            Require(!consumed,"版本选择已失效，请重新核对。");
+            consumed=true;
             using(var exe=File.OpenRead(Exe))
             using(var scr=File.OpenRead(Saver)){
                 Require(Product(Exe)==AutoLaunch.Release && Product(Saver)==AutoLaunch.Release &&
                         Digest(exe)==Digest(scr),"两个程序与本版不匹配，请重新完整解压。");
-                Require(before.Matches(read()) && CanUpgrade(Product(before.Path)),
-                        "屏保已变化，请重新核对。");
+                Require(CanUpgrade(Product(before.Path)) && CanUpgrade(Product(link.OldTarget)) &&
+                        before.Matches(read()),"原有选择已变化，请重新核对。");
                 bool change=!Same(before.Path,Saver);
                 try {
                     if(change)write(Saver);
                     Selection active=read();
                     Require(before.SameOptions(active) && Same(active.Path,Saver),"屏保设置核对失败。");
-                    updateLogin();
+                    link.Commit();
+                    Require(link.Current() && active.Matches(read()),"自启或屏保未能同时确认，未切换桌面。");
+                    string result=null;
+                    if(switchDesktop!=null){
+                        result=await switchDesktop();
+                        Require(link.Current() && active.Matches(read()),"切换期间自启或屏保已变化，请核对。");
+                    }
+                    return result;
                 }catch(Exception failure){
-                    // Roll back only our own path; a later user choice wins.
+                    // Attempt both independently. An edit or removal wins over
+                    // this operation. Never restart the old or kill a new PID.
+                    string pending="";
+                    try{link.Undo();}catch(Exception){pending+="登录项 ";}
                     if(change){
                         try{
                             Selection now=read();
@@ -86,15 +108,11 @@ internal sealed class VersionSettings {
                                 write(before.Path);
                                 Require(read().Path==before.Path,"原屏保路径未恢复。");
                             }
-                        }catch(Exception rollback){
-                            throw new IOException(failure.Message+" 恢复屏保失败，请核对两项路径。",rollback);
-                        }
+                        }catch(Exception){pending+="屏保 ";}
                     }
+                    if(pending.Length>0)throw new IOException(failure.Message+" 请核对未确认恢复的设置 "+pending,failure);
                     throw;
                 }
-                Selection after=read();
-                Require(Login.UpToDate() && before.SameOptions(after) && Same(after.Path,Saver),
-                        "两项设置未能同时确认，请核对当前路径。");
             }
         };
     }
@@ -176,11 +194,11 @@ internal static class SettingsApp {
                 var close=new Button{Text="关闭",Bounds=new Rectangle(593,370,110,38),DialogResult=DialogResult.Cancel};
                 window.Controls.AddRange(new Control[]{title,info,notice,run,apply,close});
                 window.CancelButton=close;window.ActiveControl=close;
-                Action update=null;
+                Func<Func<Task<string>>,Task<string>> update=null;
                 Action refresh=delegate{
                     run.Enabled=apply.Enabled=false;info.Text=settings.Report();
                     try{
-                        update=settings.Prepare();
+                        update=settings.Prepare63();
                         if(info.Text!=settings.Report())throw new IOException("设置已变化，请关闭后重新核对。");
                         run.Enabled=true;apply.Enabled=!settings.Current();
                         notice.Text=apply.Enabled?"左侧按钮同时更新桌面、自启和屏保。右侧仅更新自启和屏保。保留等待时间和恢复登录选项。":
@@ -196,27 +214,28 @@ internal static class SettingsApp {
                     changing=true;
                     run.Enabled=apply.Enabled=close.Enabled=false;
                     try{
-                        update();
-                        if(!settings.Current())throw new IOException("自启或屏保路径已变化，未切换桌面。");
-                        notice.Text="已核对自启与屏保，正在切换动态桌面…";
-                        string result=await System.Threading.Tasks.Task.Run(()=>Switch57(settings));
-                        if(!settings.Current())throw new IOException("切换期间自启或屏保已变化，请重新核对。");
+                        string result=await update(delegate{
+                            notice.Text="已核对自启与屏保，正在切换动态桌面…";
+                            return Task.Run(()=>Switch57(settings));
+                        });
                         refresh();notice.Text=result;run.Enabled=false;
                     }catch(Exception ex){
                         try{refresh();}catch{run.Enabled=apply.Enabled=false;}
-                        notice.Text="未确认全部更新。"+ex.Message;
+                        notice.Text="未完成切换，已尝试还原自启与屏保。"+ex.Message;
                     }finally{changing=false;close.Enabled=true;}
                 };
-                apply.Click+=delegate{
-                    apply.Enabled=false;
+                apply.Click+=async delegate{
+                    if(changing)return;
+                    changing=true;
+                    run.Enabled=apply.Enabled=close.Enabled=false;
                     try{
-                        update();
+                        await update(null);
                         refresh();
                         if(login.MarkerWarning!=null)notice.Text=login.MarkerWarning;
                     }catch(Exception ex){
                         try{refresh();}catch{apply.Enabled=false;}
                         notice.Text="未完成更新。"+ex.Message;
-                    }
+                    }finally{changing=false;close.Enabled=true;}
                 };
                 refresh();Application.Run(window);
             }

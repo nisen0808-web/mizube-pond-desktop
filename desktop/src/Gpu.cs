@@ -184,15 +184,21 @@ public sealed unsafe partial class Renderer : IDisposable {
         CompositorWait=end-start;
         CompositorSynced=guard35.Record(end,CompositorWait,expected35,ok);
     }
-    // Off-thread, bounded to one outstanding process query. A monitor owns
-    // no device reference. Discard it on a new surface or after parking.
+    // Off-thread, one outstanding worker per channel across all surfaces.
+    // A monitor owns no device reference. Discard on reattach or parking.
     internal sealed class Budget36 {
         const long Growth=256L*1024*1024;
-        static int busy;
+        static int busy,videoBusy59;
         internal readonly Growth45 trend=new Growth45();
         long baseline=-1;
         int streak;
-        double next,previous,started;
+        double next,previous,started,videoStart59;
+#if PROBE49
+        internal int samples59;
+        internal void ForcePoll59(){next=-1;Poll(Now35());}
+        internal static bool ProcessDone59 {get{return System.Threading.Volatile.Read(ref busy)==0;}}
+        internal static bool VideoDone59 {get{return System.Threading.Volatile.Read(ref videoBusy59)==0;}}
+#endif
         long expires;
         internal bool Raised(double now){
             return now<System.Threading.Interlocked.Read(ref expires)/1000.0;
@@ -219,30 +225,51 @@ public sealed unsafe partial class Renderer : IDisposable {
             if(next==0){next=now+30;return;}
             if(now<next)return;
             next=now+30;
-            if(System.Threading.Interlocked.CompareExchange(ref busy,1,0)!=0)return;
-            started=now;
-            bool queued=false;
-            try{queued=System.Threading.ThreadPool.QueueUserWorkItem(Read);}
-            catch(System.NotSupportedException){}
-            finally{if(!queued)System.Threading.Interlocked.Exchange(ref busy,0);}
+            Queue59(ref busy,ref started,ReadProcess59,now);
+            Queue59(ref videoBusy59,ref videoStart59,ReadVideo59,now);
         }
-        void Read(object ignored){
-            long dedicated=0,shared=0,bytes=-1,handles=-1,threads=-1;
-            bool ok=false;
+        static void Queue59(ref int active,ref double start,System.Threading.WaitCallback job,double now){
+            if(System.Threading.Interlocked.CompareExchange(ref active,1,0)!=0)return;
+            start=now;
+            bool queued=false;
+            try{queued=System.Threading.ThreadPool.QueueUserWorkItem(job);}
+            catch(System.NotSupportedException){}
+            finally{if(!queued)System.Threading.Interlocked.Exchange(ref active,0);}
+        }
+        void ReadProcess59(object ignored){
+            long bytes=-1,handles=-1,threads=-1;
             try{
                 using(var process=System.Diagnostics.Process.GetCurrentProcess()){
                     bytes=process.PrivateMemorySize64;handles=process.HandleCount;
                     threads=process.Threads.Count;
-                    ok=GpuMemorySample.TryRead(process.Id,out dedicated,out shared);
                 }
-            }catch(Exception){ok=false;}
+            }catch(Exception){/* Keep any process readings already collected. */}
             finally{
                 double end=Now35();
                 try{
                     bool recent=end-started<15;
-                    Observe(end,ok && recent,dedicated,shared);
-                    trend.Add(end,ok && recent?dedicated+shared:-1,recent?bytes:-1,recent?handles:-1,recent?threads:-1);
+                    trend.AddProcess59(end,recent?bytes:-1,recent?handles:-1,recent?threads:-1);
+#if PROBE49
+                    if(recent && bytes>0)System.Threading.Interlocked.Increment(ref samples59);
+#endif
                 }finally{System.Threading.Interlocked.Exchange(ref busy,0);}
+            }
+        }
+        void ReadVideo59(object ignored){
+            long dedicated=0,shared=0;
+            bool ok=false;
+            try{
+                int pid;
+                using(var process=System.Diagnostics.Process.GetCurrentProcess())pid=process.Id;
+                ok=GpuMemorySample.TryRead(pid,out dedicated,out shared);
+            }catch(Exception){ok=false;}
+            finally{
+                double end=Now35();
+                try{
+                    ok=ok && end-videoStart59<15;
+                    Observe(end,ok,dedicated,shared);
+                    trend.AddVideo59(end,ok?dedicated+shared:-1);
+                }finally{System.Threading.Interlocked.Exchange(ref videoBusy59,0);}
             }
         }
     }
@@ -437,6 +464,7 @@ public sealed unsafe partial class Renderer : IDisposable {
     internal void Park(){
         if(Parked || context==Nil)return;
         Parked=true;
+        FreeLayers64();
         if(tiles!=null){
             ReleaseOutput();
             Drop(ref readback);

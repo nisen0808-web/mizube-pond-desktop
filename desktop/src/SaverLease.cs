@@ -4,10 +4,10 @@ using System.Threading;
 // A process can exit without notifying the other desktop. Kernel objects
 // disappear on last close, so neither side can leave a persistent pause flag.
 internal sealed class SaverLease : IDisposable {
-    readonly string saverName,drawingName;
+    readonly string saverName,drawingName,signalKey;
     EventWaitHandle saver,drawing;
     internal SaverLease(string key){
-        saverName=key+".saver";drawingName=key+".drawing";
+        signalKey=key;saverName=key+".saver";drawingName=key+".drawing";
     }
     static bool Exists(string name){
         EventWaitHandle h;
@@ -21,7 +21,7 @@ internal sealed class SaverLease : IDisposable {
         bool first;
         var handle=new EventWaitHandle(false,EventResetMode.ManualReset,saverName,out first);
         if(!first){handle.Dispose();return false;}
-        saver=handle;return true;
+        saver=handle;IdleSignals60.Notify(signalKey);return true;
     }
     internal bool TryDrawing(){
         if(drawing==null)drawing=new EventWaitHandle(false,EventResetMode.ManualReset,drawingName);
@@ -34,6 +34,6 @@ internal sealed class SaverLease : IDisposable {
     }
     public void Dispose(){
         LeaveDrawing();
-        if(saver!=null){saver.Dispose();saver=null;}
+        if(saver!=null){saver.Dispose();saver=null;IdleSignals60.Notify(signalKey);}
     }
 }

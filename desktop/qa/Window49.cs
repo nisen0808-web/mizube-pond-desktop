@@ -207,7 +207,7 @@ public sealed unsafe partial class Renderer {
         using(var output=new StreamWriter(new FileStream(name,FileMode.CreateNew,FileAccess.Write,FileShare.Read)))
         using(var process=Process.GetCurrentProcess()){
             output.AutoFlush=true;
-            output.WriteLine("seconds,successfulPresents,occludedProbes,flushCalls,flushFailures,flushSkips,maxSubmitMs,maxWaitMs,privateBytes,handles,pressure,deviceHealthy,gpuDedicatedBytes,gpuSharedBytes,threads,p99FrameMs,worstVisibleGapMs,stallCount,submittedFPS,gaps100ms,missedSlots,longestBurst,ratio,badWindows,pressureStage2");
+            output.WriteLine("seconds,successfulPresents,occludedProbes,flushCalls,flushFailures,flushSkips,maxSubmitMs,maxWaitMs,privateBytes,handles,pressure,deviceHealthy,gpuDedicatedBytes,gpuSharedBytes,threads,p99FrameMs,worstVisibleGapMs,stallCount,submittedFPS,gaps100ms,missedSlots,longestBurst,ratio,badWindows,pressureStage2,cpuMsTotal,gpuSampleAvailable");
             var clock=Stopwatch.StartNew();
             using(var guard=new Guard41(gate,clock,duration)){
                 for(;;){
@@ -220,9 +220,9 @@ public sealed unsafe partial class Renderer {
                 Require37(Screen.PrimaryScreen.Bounds.Size==form.ClientSize &&
                     Is120Hz57(DisplayTiming.PathRate(Screen.PrimaryScreen.DeviceName,120)),"Display changed");
                         long d,s;
-                        GpuMemorySample.Snapshot39(process.Id,out d,out s);
+                        bool hasVideo65=GpuMemorySample.ForLog59(process.Id,out d,out s);
                         bool healthy=DeviceHealthy;
-                        output.WriteLine(String.Format(CultureInfo.InvariantCulture,"{0:F3},{1},{2},{3},{4},{5},{6:F3},{7:F3},{8},{9},{10},{11},{12},{13},{14},{15},{16:F3},{17},{18:F2},{19},{20},{21},{22:F4},{23},{24}",now,gate.Frames,occluded,Attempts35,Failures35,Skipped35,1000*maxSubmit,1000*maxWait,process.PrivateMemorySize64,process.HandleCount,Pressure36,healthy,d,s,process.Threads.Count,samples.P99(),gate.MaxGap*1000,watch38.Count,stats.FPS,stats.Gaps,stats.Missed,stats.Longest,stats.Ratio,stats.BadWindows,Severe45));
+                        output.WriteLine(String.Format(CultureInfo.InvariantCulture,"{0:F3},{1},{2},{3},{4},{5},{6:F3},{7:F3},{8},{9},{10},{11},{12},{13},{14},{15},{16:F3},{17},{18:F2},{19},{20},{21},{22:F4},{23},{24},{25:F1},{26}",now,gate.Frames,occluded,Attempts35,Failures35,Skipped35,1000*maxSubmit,1000*maxWait,process.PrivateMemorySize64,process.HandleCount,Pressure36,healthy,d,s,process.Threads.Count,samples.P99(),gate.MaxGap*1000,watch38.Count,stats.FPS,stats.Gaps,stats.Missed,stats.Longest,stats.Ratio,stats.BadWindows,Severe45,process.TotalProcessorTime.TotalMilliseconds,hasVideo65));
                         Require37(healthy && watch38.Count==0 && !gate.Late(now),"Driver error or frame stall");
                         if(final)break;
                         samples.Clear();maxSubmit=maxWait=0;report=now+30;
@@ -486,7 +486,7 @@ public sealed unsafe partial class Renderer {
         try{
             bool smoke=args[0]=="smoke";
             ForceSoftware=smoke;
-            if(smoke){TestTrend57();TestSaver57();TestStress57();TestCycle57();Traces37();GateTests41();SharedQueries41();SaverTests41();CacheTests41();Policies49();Output49();}
+            if(smoke){TestTrend57();TestSaver57();TestStress57();TestCycle57();Traces37();GateTests41();SharedQueries41();SaverTests41();CacheTests41();Policies49();Output49();TestResource65();TestIdle65();TestLayers65();}
             using(var f=new Form())
             using(var panel=new Panel()){
                 f.StartPosition=FormStartPosition.Manual;

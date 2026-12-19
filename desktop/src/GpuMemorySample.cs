@@ -3,7 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Runtime.InteropServices;
 
-// Called on the diagnostics worker only. A fresh query picks up adapter changes
+// Called on sampling workers only. A fresh query picks up adapter changes
 // and does not retain counters for processes that have since exited.
 internal static class GpuMemorySample {
     const uint MoreData=0x800007D2, LargeNoScale=0x400|0x1000;
@@ -65,6 +65,27 @@ internal static class GpuMemorySample {
             if(!ok39 || pid39!=pid || Clock39()>=until39+40)return false;
             d=dedicated39;s=shared39;return true;
         }
+    }
+    // A diagnostic write never owns a native query. The cached sample may
+    // be at most 45 s old. While parked, no render monitor is polling, so
+    // request a refresh here as well. TryRead still coalesces both callers.
+    static bool queued59;
+    internal static bool ForLog59(int pid,out long d,out long s){
+        lock(gate39){
+            if(pid>0 && !queued59 && !reading39 && (pid39!=pid || Clock39()>=until39)){
+                queued59=true;
+                try{
+                    if(!System.Threading.ThreadPool.QueueUserWorkItem(Refresh59,pid))queued59=false;
+                }catch(NotSupportedException){queued59=false;}
+            }
+        }
+        return Snapshot39(pid,out d,out s);
+    }
+    static void Refresh59(object boxed){
+        try{
+            long d,s;TryRead((int)boxed,out d,out s);
+        }catch(Exception){/* An unavailable counter must not stop logging. */}
+        finally{lock(gate39)queued59=false;}
     }
     static double Clock39(){return System.Diagnostics.Stopwatch.GetTimestamp()/(double)System.Diagnostics.Stopwatch.Frequency;}
 #if PROBE41

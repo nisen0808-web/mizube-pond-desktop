@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Threading.Tasks;
 
 // Exercise real shortcuts in an isolated directory. No real registry calls.
 // The test assembly's own Main is the only entry point.
@@ -51,11 +52,55 @@ internal static class SettingsCheck {
             var denied=new VersionSettings(dir,login,get,delegate(string p){throw new IOException("denied");});
             Block(denied.Prepare(),"denied saver write");
             Check(old.UpToDate() && state.Path==original,"denied write keeps old settings");
+            var split=new VersionSettings(root,login,get,put);
+            Block(()=>split.Prepare(),"RC63 split destination directories rejected");
+            Func<string> linkBytes=()=>Convert.ToBase64String(File.ReadAllBytes(login.Shortcut));
+            string backup=linkBytes();
+            foreach(string fault in new[]{"stop timeout","launch failure","no ready event"}){
+                var attempt=sync.Prepare63();
+                Block(()=>attempt(delegate{
+                    if(!sync.Current())throw new InvalidOperationException("Not staged");
+                    if(fault=="launch failure")throw new IOException(fault);
+                    var result=new TaskCompletionSource<string>();
+                    result.SetException(new IOException(fault));
+                    return result.Task;
+                }).GetAwaiter().GetResult(),"RC63 simulated "+fault);
+                Check(linkBytes()==backup && old.UpToDate() && state.Path==original &&
+                    state.Seconds=="600" && state.Secure=="1","RC63 exact rollback "+fault);
+            }
+            var changedOptions=sync.Prepare63();
+            Block(()=>changedOptions(delegate{
+                state.Seconds="900";state.Secure="0";return Task.FromResult("ready");
+            }).GetAwaiter().GetResult(),"RC63 final option check failed");
+            Check(linkBytes()==backup && state.Path==original && state.Seconds=="900" &&
+                state.Secure=="0","RC63 restored both paths while keeping edited options");
+            state.Seconds="600";state.Secure="1";
+            var editedSaver=sync.Prepare63();
+            Block(()=>editedSaver(delegate{
+                state.Path="user.scr";return Task.FromResult("ready");
+            }).GetAwaiter().GetResult(),"RC63 user selected a different saver");
+            Check(linkBytes()==backup && state.Path=="user.scr","RC63 user saver preserved, shortcut restored");
+            state.Path=original;
+            var removedLink=sync.Prepare63();
+            Block(()=>removedLink(delegate{
+                File.Delete(login.Shortcut);return Task.FromResult("ready");
+            }).GetAwaiter().GetResult(),"RC63 user removed shortcut during switch");
+            Check(!File.Exists(login.Shortcut) && state.Path==original,"RC63 opt-out preserved, saver restored");
+            old.Set(true);
             sync.Prepare()();
             Check(sync.Current() && state.Seconds=="600" && state.Active=="1" && state.Secure=="1",
                 "both targets updated, timeout and wake preserved");
             int count=writes;sync.Prepare()();
             Check(writes==count && sync.Current(),"idempotent repeat");
+            string current=linkBytes();
+            var noChange=sync.Prepare63();
+            Block(()=>noChange(delegate{throw new IOException("switch failed");}).GetAwaiter().GetResult(),
+                "RC63 pre-existing current pair");
+            Check(count==writes && current==linkBytes() && sync.Current(),"RC63 no undo of unchanged pair");
+            old.Set(true);state.Path=original;
+            var last=sync.Prepare63();
+            Check(last(()=>Task.FromResult("ready")).GetAwaiter().GetResult()=="ready" && sync.Current(),
+                "RC63 successful switch simulation commits both destinations");
             return 0;
         }catch(Exception ex){Console.Error.WriteLine(ex);return 1;}
         finally{if(Directory.Exists(root))Directory.Delete(root,true);}
