@@ -77,6 +77,11 @@ public sealed unsafe partial class Renderer : IDisposable {
         return rc;
     }
     IP last;
+    readonly object gate=new object();
+    // Largest first, so the long decodes start early.
+    static long Weight(Assembly a,string file) {
+        using(Stream s=a.GetManifestResourceStream(file))return s==null?0:s.Length;
+    }
     public bool Software {get;private set;}
     public static bool ForceSoftware;
     // Carries the HRESULT so the host can tell a lost device from a lost window.
@@ -136,18 +141,26 @@ public sealed unsafe partial class Renderer : IDisposable {
             Check(Method<State>(d,20)(d,bd,out blend),"Premultiplied alpha");
             int* rd=stackalloc int[10];for(int i=0;i<10;i++)rd[i]=0;rd[0]=3;rd[1]=1;rd[6]=1;
             Check(Method<State>(d,22)(d,rd,out raster),"Rasterizer");
-            foreach(string file in assembly.GetManifestResourceNames()) {
-                if(file.EndsWith(".dds.gz",StringComparison.Ordinal)) {
-                    using(Stream stream=assembly.GetManifestResourceStream(file))
-                        textures.Add(file.Substring(0,file.Length-7),CompressedTexture(stream,file));
-                    continue;
-                }
-                if(!file.EndsWith(".png",StringComparison.Ordinal))continue;
-                using(Stream stream=assembly.GetManifestResourceStream(file))
-                using(Bitmap image=new Bitmap(stream,false)){
-                    textures.Add(file.Substring(0,file.Length-4),ImageTexture(image));
-                }
-            }
+            // Decoding (gzip, PNG) runs in parallel. The device is free-threaded,
+            // so BC7 textures are created on the workers. PNG uploads and
+            // GenerateMips need the immediate context and take the gate.
+            var files=new List<string>(assembly.GetManifestResourceNames());
+            files.Sort((a,b)=>Weight(assembly,b).CompareTo(Weight(assembly,a)));
+            System.Threading.Tasks.Parallel.ForEach(files,
+                new System.Threading.Tasks.ParallelOptions{MaxDegreeOfParallelism=Math.Max(1,Math.Min(6,Environment.ProcessorCount))},
+                file=>{
+                    if(file.EndsWith(".dds.gz",StringComparison.Ordinal)) {
+                        IP view;
+                        using(Stream stream=assembly.GetManifestResourceStream(file))view=CompressedTexture(stream,file);
+                        lock(gate)textures.Add(file.Substring(0,file.Length-7),view);
+                    } else if(file.EndsWith(".png",StringComparison.Ordinal)) {
+                        using(Stream stream=assembly.GetManifestResourceStream(file))
+                        using(Bitmap image=new Bitmap(stream,false)){
+                            IP view=ImageTexture(image);
+                            lock(gate)textures.Add(file.Substring(0,file.Length-4),view);
+                        }
+                    }
+                });
             Method<BindProgram>(c,11)(c,vs,Nil,0);
             Method<BindProgram>(c,9)(c,ps,Nil,0);
             IP p=constant;
@@ -228,7 +241,7 @@ public sealed unsafe partial class Renderer : IDisposable {
             try {
                 Check(Method<Create>(device,5)(device,&t,init,out image),"Texture "+w+"×"+h);
                 Check(Method<NewView>(device,7)(device,image,Nil,out view),"Texture resource");
-                TextureBytes+=file.Length-148;
+                lock(gate)TextureBytes+=file.Length-148;
                 return view;
             } finally{Drop(ref image);}
         }
@@ -252,11 +265,15 @@ public sealed unsafe partial class Renderer : IDisposable {
         try {
             Check(Method<Create>(device,5)(device,&t,null,out image),"Texture "+t.w+"×"+t.h);
             BitmapData data=b.LockBits(new Rectangle(0,0,b.Width,b.Height),ImageLockMode.ReadOnly,PixelFormat.Format32bppPArgb);
-            try {update(context,image,0,Nil,(void*)data.Scan0,(uint)data.Stride,0);}
+            try {
+                Check(Method<NewView>(device,7)(device,image,Nil,out view),"Texture resource");
+                lock(gate) {
+                    update(context,image,0,Nil,(void*)data.Scan0,(uint)data.Stride,0);
+                    Method<Use>(context,54)(context,view);
+                    TextureBytes+=(long)t.w*t.h*16/3;
+                }
+            }
             finally{b.UnlockBits(data);}
-            Check(Method<NewView>(device,7)(device,image,Nil,out view),"Texture resource");
-            Method<Use>(context,54)(context,view);
-            TextureBytes+=(long)t.w*t.h*16/3;
             return view;
         } finally{Drop(ref image);}
     }
