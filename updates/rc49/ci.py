@@ -89,7 +89,15 @@ def compare():
     verify()
     out = dist / "windows"
     out.mkdir()
-    paths = [p for p in desktop.glob("*.cmd") if p.name.lower() != "build.cmd"]
+    launchers = {"Preview":"--preview","Preview-Efficient":"--preview --efficient","Preview-LowMemory":"--preview --efficient --bc7","CheckStartup":"--check-startup","EnableStartup":"--enable-startup","DisableStartup":"--disable-startup","Restore":"--exit"}
+    paths = []
+    for name, flags in launchers.items():
+        launcher = desktop / (name+".cmd")
+        lines = launcher.read_text(encoding="ascii").splitlines()
+        if len(lines)!=5 or lines[3]!='start "" "%~dp0Mizube.exe" '+flags:
+            raise RuntimeError("Wrong command for "+name)
+        paths.append(launcher)
+    print("PASS RC49 seven optional command wrappers verified without executing any of them")
     paths += [desktop / name for name in ("Mizube.exe","Mizube.scr","使用说明.txt","RC49.md")]
     for path in paths:
         shutil.copyfile(path, out / path.name)
