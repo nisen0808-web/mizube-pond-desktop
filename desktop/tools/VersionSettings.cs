@@ -203,7 +203,7 @@ internal static class SettingsApp {
                 var notice=new Label{Bounds=new Rectangle(24,315,684,48),ForeColor=Color.FromArgb(27,79,92)};
                 var run=new Button{Text="更新并运行新版桌面",Bounds=new Rectangle(25,370,215,38)};
                 var record=new CheckBox{Text="记录 24 小时",Bounds=new Rectangle(246,370,165,38),Checked=false};
-                var apply=new Button{Text="同时更新自启和屏保",Bounds=new Rectangle(415,370,196,38)};
+                var apply=new Button{Text="仅更新自启和屏保",Bounds=new Rectangle(415,370,196,38)};
                 var restart=new Button{Text="重启后应用",Bounds=new Rectangle(25,428,215,40)};
                 var hint=new Label{Text="先更新登录项，重启并登录后再更新屏保。\r\n当前桌面和屏保继续使用原版，不会自动重启。",Bounds=new Rectangle(252,425,446,62)};
                 var close=new Button{Text="关闭",Bounds=new Rectangle(620,370,83,38),CausesValidation=false};
