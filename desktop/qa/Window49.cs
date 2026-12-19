@@ -486,7 +486,7 @@ public sealed unsafe partial class Renderer {
         try{
             bool smoke=args[0]=="smoke";
             ForceSoftware=smoke;
-            if(smoke){TestTrend57();TestSaver57();TestStress57();TestCycle57();Traces37();GateTests41();SharedQueries41();SaverTests41();CacheTests41();Policies49();Output49();TestResource65();TestIdle65();TestLayers65();}
+            if(smoke){TestTrend57();TestSaver57();TestStress57();TestCycle57();Traces37();GateTests41();SharedQueries41();SaverTests41();CacheTests41();Policies49();Output49();TestResource65();TestIdle65();TestLayers65();TestSoak66();}
             using(var f=new Form())
             using(var panel=new Panel()){
                 f.StartPosition=FormStartPosition.Manual;

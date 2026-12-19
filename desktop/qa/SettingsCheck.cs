@@ -44,7 +44,44 @@ internal static class SettingsCheck {
             }
         }
     }
+    static void Preflight66(VersionSettings sync,Func<int> count,Action edit,Action reset){
+        string key=@"Local\Mizube.QA66."+Guid.NewGuid().ToString("N");
+        string saved=Convert.ToBase64String(File.ReadAllBytes(sync.Login.Shortcut));
+        int before=count(),switches=0,probes=0;
+        Func<Task<string>> launch=delegate{switches++;return Task.FromResult("unexpected");};
+        using(var gate=new EventWaitHandle(false,EventResetMode.ManualReset,key+".stop")){
+            using(var self=Process.GetCurrentProcess()){
+                SettingsApp.Preflight66(key,()=>SettingsApp.Probe66(self.MainModule.FileName));
+                Check(!gate.WaitOne(0),"RC66 isolated child probe preserves existing gate");
+            }
+            Block(()=>sync.Prepare63()(launch).GetAwaiter().GetResult(),"RC66 missing preflight");
+            foreach(int code in new[]{3,5,1,-1}){
+                var attempt=sync.Prepare63(delegate{
+                    SettingsApp.Preflight66(key,()=>code);
+                    return Task.FromResult(true);
+                });
+                Block(()=>attempt(launch).GetAwaiter().GetResult(),"RC66 probe stopped switch code "+code);
+            }
+            using(var saver=new EventWaitHandle(false,EventResetMode.ManualReset,key+".saver"))
+                Block(()=>SettingsApp.Preflight66(key,()=>{probes++;return 0;}),"RC66 saver prevents probe");
+            Check(probes==0,"RC66 no child started under saver");
+            EventWaitHandle entered=null;
+            try{
+                Block(()=>SettingsApp.Preflight66(key,delegate{
+                    entered=new EventWaitHandle(false,EventResetMode.ManualReset,key+".saver");
+                    return 0;
+                }),"RC66 saver entered during probe");
+            }finally{if(entered!=null)entered.Dispose();}
+            var changed=sync.Prepare63(delegate{edit();return Task.FromResult(true);});
+            Block(()=>changed(launch).GetAwaiter().GetResult(),"RC66 concurrent change during probe");
+            reset();
+            Check(!gate.WaitOne(0) && count()==before && switches==0 &&
+                Convert.ToBase64String(File.ReadAllBytes(sync.Login.Shortcut))==saved,
+                "RC66 preflight failures preserve original link and saver without stopping desktop");
+        }
+    }
     [STAThread] static int Main(string[] args){
+        if(args.Length==1 && args[0]=="--check-attachment66")return 0;
         if(args.Length==2 && args[0]=="--pending65")return Pending65(args[1]);
         string root=Path.Combine(Path.GetTempPath(),"Mizube QA "+Guid.NewGuid().ToString("N"));
         try{
@@ -67,6 +104,8 @@ internal static class SettingsCheck {
             Block(()=>sync.Prepare(),"missing startup left alone");
             old.Set(true);
             Check(login.Read()==AutoLaunch.State.Moved,"real .lnk in isolated folder");
+            Preflight66(sync,()=>writes,()=>state.Seconds="240",()=>state.Seconds="600");
+            Func<Task> okProbe=()=>Task.FromResult(true);
             state.Active="0";Block(()=>sync.Prepare(),"disabled saver");state.Active="1";
             state.Managed=true;Block(()=>sync.Prepare(),"managed saver");state.Managed=false;
             state.Path="other.scr";Block(()=>sync.Prepare(),"foreign saver");state.Path=original;
@@ -90,7 +129,7 @@ internal static class SettingsCheck {
             Func<string> linkBytes=()=>Convert.ToBase64String(File.ReadAllBytes(login.Shortcut));
             string backup=linkBytes();
             foreach(string fault in new[]{"stop timeout","launch failure","no ready event"}){
-                var attempt=sync.Prepare63();
+                var attempt=sync.Prepare63(okProbe);
                 Block(()=>attempt(delegate{
                     if(!sync.Current())throw new InvalidOperationException("Not staged");
                     if(fault=="launch failure")throw new IOException(fault);
@@ -101,20 +140,20 @@ internal static class SettingsCheck {
                 Check(linkBytes()==backup && old.UpToDate() && state.Path==original &&
                     state.Seconds=="600" && state.Secure=="1","RC63 exact rollback "+fault);
             }
-            var changedOptions=sync.Prepare63();
+            var changedOptions=sync.Prepare63(okProbe);
             Block(()=>changedOptions(delegate{
                 state.Seconds="900";state.Secure="0";return Task.FromResult("ready");
             }).GetAwaiter().GetResult(),"RC63 final option check failed");
             Check(linkBytes()==backup && state.Path==original && state.Seconds=="900" &&
                 state.Secure=="0","RC63 restored both paths while keeping edited options");
             state.Seconds="600";state.Secure="1";
-            var editedSaver=sync.Prepare63();
+            var editedSaver=sync.Prepare63(okProbe);
             Block(()=>editedSaver(delegate{
                 state.Path="user.scr";return Task.FromResult("ready");
             }).GetAwaiter().GetResult(),"RC63 user selected a different saver");
             Check(linkBytes()==backup && state.Path=="user.scr","RC63 user saver preserved, shortcut restored");
             state.Path=original;
-            var removedLink=sync.Prepare63();
+            var removedLink=sync.Prepare63(okProbe);
             Block(()=>removedLink(delegate{
                 File.Delete(login.Shortcut);return Task.FromResult("ready");
             }).GetAwaiter().GetResult(),"RC63 user removed shortcut during switch");
@@ -126,14 +165,21 @@ internal static class SettingsCheck {
             int count=writes;sync.Prepare()();
             Check(writes==count && sync.Current(),"idempotent repeat");
             string current=linkBytes();
-            var noChange=sync.Prepare63();
+            var noChange=sync.Prepare63(okProbe);
             Block(()=>noChange(delegate{throw new IOException("switch failed");}).GetAwaiter().GetResult(),
                 "RC63 pre-existing current pair");
             Check(count==writes && current==linkBytes() && sync.Current(),"RC63 no undo of unchanged pair");
             old.Set(true);state.Path=original;
-            var last=sync.Prepare63();
+            int passed=0;
+            var last=sync.Prepare63(delegate{
+                Check(old.UpToDate() && state.Path==original,"RC66 probe precedes configuration writes");
+                passed++;return Task.FromResult(true);
+            });
             Check(last(()=>Task.FromResult("ready")).GetAwaiter().GetResult()=="ready" && sync.Current(),
                 "RC63 successful switch simulation commits both destinations");
+            Check(passed==1,"RC66 probe exactly once on a successful switch");
+            sync.Prepare63(delegate{throw new Exception("unexpected config-only probe");})(null).GetAwaiter().GetResult();
+            Check(sync.Current(),"RC66 config-only mode skips desktop inspection");
             return 0;
         }catch(Exception ex){Console.Error.WriteLine(ex);return 1;}
         finally{if(Directory.Exists(root))Directory.Delete(root,true);}

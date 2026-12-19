@@ -200,6 +200,10 @@ public static partial class Host
                 CreateHandle(cp);
                 if(d.Raised && !SetLayeredWindowAttributes(Handle,0,255,2)) throw new Win32Exception();
                 Place(b,false);
+            } catch(Win32Exception failure){
+                Dispose();
+                if(failure.NativeErrorCode==5)throw new LayerDenied66(d.parent,failure);
+                throw;
             } catch {Dispose();throw;}
         }
         public bool Aligned(Rectangle b) {
@@ -431,9 +435,13 @@ public static partial class Host
     sealed class Runner : IDisposable {
         readonly Clock clock=new Clock();
         bool notified57;
+        readonly AttachRetry66 attachRetry66=new AttachRetry66();
         EventWaitHandle ready57;
         void Ready57(){
-            if(ready57!=null && !notified57){ready57.Set();notified57=true;}
+            if(ready57!=null && !notified57){
+                ready57.Set();notified57=true;
+                if(Observe24 && recording==null)StartRecording66();
+            }
         }
         readonly bool preview;
         public bool FromLogin;
@@ -547,18 +555,34 @@ public static partial class Host
             return yielding;
         }
         PerformanceLog recording;
+        internal bool Observe24;
+        bool StartRecording66(){
+            string settings=DesktopPreferences.DefaultPath;
+            if(String.IsNullOrEmpty(settings)){
+                tray.ShowBalloonTip(4000,Title,"无法找到本地数据目录。",ToolTipIcon.Warning);
+                return false;
+            }
+            recording=new PerformanceLog(System.IO.Path.Combine(System.IO.Path.GetDirectoryName(settings),"performance.csv"),clock.Now);
+            samplePoll=0;
+            return true;
+        }
         readonly WindowEvents43 events43=new WindowEvents43();
         readonly Renderer.FrameWatch38 operations51=new Renderer.FrameWatch38();
         readonly Cadence42 cadence42=new Cadence42();
         double samplePoll;
         void SamplePerformance(double now){
+            if(recording.Done66){
+                recording=null;
+                if(tray!=null)tray.ShowBalloonTip(5000,Title,"已完成本轮 24 小时记录，摘要已保存。请检查缺失时段。",ToolTipIcon.Info);
+                return;
+            }
             if(recording.Failed){
                 recording=null;
                 if(tray!=null)tray.ShowBalloonTip(4000,Title,"未能写入性能记录，已停止采样。",ToolTipIcon.Warning);
                 return;
             }
             string state=darkIdle27?"sleep":yielding?"saver":power!=null && power.Hidden?"sleep":waking?"loading":paused?"paused":
-                         renderer==null || layer==null?"loading":covered?"covered":windowPaused?"window":
+                         covered?"covered":windowPaused?"window":renderer==null || layer==null?"loading":
                          renderer.Occluded?"occluded":mostlyCovered?"sliver":guard.Effective55(now)>0?"throttled":"visible";
             string mode=renderer==null?"none":renderer.Parked?(RetainingWake?"retained":releaseAt>0?"interrupted":"parked"):renderer.Software?"warp":
                         renderer.BackgroundGpu?"hardware-low":"hardware";
@@ -781,17 +805,11 @@ public static partial class Host
             menu.Items.Add(login);
             menu.Items.Add("查看登录启动项",null,delegate{ShowStartupReport();});
 #endif
-            var log=new ToolStripMenuItem("记录性能（本次运行，仅本机）");
+            var log=new ToolStripMenuItem("记录性能及 24 小时摘要（仅本机）");
             log.Click+=delegate{
                 if(recording!=null){recording=null;return;}
-                string settings=DesktopPreferences.DefaultPath;
-                if(String.IsNullOrEmpty(settings)){
-                    tray.ShowBalloonTip(4000,Title,"无法找到本地数据目录。",ToolTipIcon.Warning);
-                    return;
-                }
-                recording=new PerformanceLog(System.IO.Path.Combine(System.IO.Path.GetDirectoryName(settings),"performance.csv"),clock.Now);
-                samplePoll=0;
-                tray.ShowBalloonTip(5000,Title,"每 30 秒记录一次。文件保存在 %LOCALAPPDATA%\\Mizube Desktop。",ToolTipIcon.Info);
+                if(StartRecording66())
+                    tray.ShowBalloonTip(5000,Title,"每 30 秒记录一次，满 24 小时自动结束。摘要在 %LOCALAPPDATA%\\Mizube Desktop\\performance.24h.json。",ToolTipIcon.Info);
             };
             menu.Items.Add(log);
             menu.Opening+=delegate{
@@ -958,9 +976,12 @@ public static partial class Host
                 double checkedAt=clock.Now;
                 if(partial)windowPaused=HoldForWindows(checkedAt,any || all,menu!=null && menu.Visible);
                 if(Defer54(all,partial,windowPaused)){
-                    Ready57();
                     Suspend(true);
-                    if(all)DropStill54();else Still54(desk,s.Bounds);
+                    if(all){
+                        DropStill54();
+                        if(ready57!=null && !notified57)HiddenSurface66(desk,s.Bounds);
+                    }else Still54(desk,s.Bounds);
+                    Ready57();
                     covered=true;
                     retry=PollDeadline32(checkedAt,checkedAt+WindowEvents43.Interval(pauseOnWindow,events43.Ready),
                                          resumeAfter,partial && windowPaused);
@@ -996,8 +1017,12 @@ public static partial class Host
             }else Release();
             // Explorer may still be constructing the desktop at logon.
             // Keep pumping messages during the wait, including Stop requests.
+            // During login Explorer can still be building its window tree.
+            // Only a repeated access denial on the same initial host is terminal.
+            var denial=e as LayerDenied66;
+            if(attachRetry66.Repeat(denial==null?Z:denial.Parent) && !started && !notified57)throw denial;
             if(++tries>(FromLogin?46:14))throw new InvalidOperationException("动态桌面未能启动，原壁纸保持不变。\n请确认资源管理器正常运行，并从已解压的文件夹打开程序。\n\n"+e.Message,e);
-            retry=clock.Now+(FromLogin?2.0:tries<=3?.28:1.0);
+            retry=clock.Now+(denial!=null && !started && !notified57?.5:FromLogin?2.0:tries<=3?.28:1.0);
         }
         double CoveredDelay60(double deadline){
             double t=clock.Now;
@@ -1449,6 +1474,10 @@ public static partial class Host
         public void Dispose(){if(Handle!=Z)DestroyHandle();}
     }
     static int HostTest() {
+        var retry66=new AttachRetry66();
+        IntPtr p66=new IntPtr(10),q66=new IntPtr(20);
+        if(retry66.Repeat(p66) || retry66.Repeat(q66) || retry66.Repeat(Z) ||
+            retry66.Repeat(q66) || !retry66.Repeat(q66))throw new Exception("Access denial scope");
         foreach(bool raised in new[]{false,true}) {
             using(var root=new MockWindow(Z,false))
             using(var backing=new MockWindow(raised?root.Handle:Z,false))
@@ -1458,6 +1487,9 @@ public static partial class Host
                     parent=raised?root.Handle:backing.Handle,backing=raised?backing.Handle:Z};
                 RC pos; GetWindowRect(d.parent,out pos);
                 var b=new Rectangle(pos.l+42,pos.t+20,768,216);
+                HiddenSurface66(d,b);
+                if(!d.Ready)throw new Exception("Preflight changed the shell");
+                Console.WriteLine("PASS RC66 hidden preflight and release, raised="+raised);
                 using(var s=new Surface(d,b)) {
                     using(var r=new Renderer(s.Handle,b.Width,b.Height)) {
                         s.Place(b,true);
@@ -1526,6 +1558,7 @@ public static partial class Host
             }
 #endif
             try{SetThreadDpiAwarenessContext(new IntPtr(-4));}catch(EntryPointNotFoundException){}
+            if(mode=="--check-attachment66")return Preflight66();
             if(mode=="--probe"){Desk.Probe();return 0;}
             if(mode=="--host-test")return HostTest();
             bool login=mode==AutoLaunch.Argument;
@@ -1545,10 +1578,16 @@ public static partial class Host
                 using(var menu=new EventWaitHandle(false,EventResetMode.AutoReset,Key+".menu"))
                 using(var host=new Runner(false,stop,menu)){
                     host.FromLogin=login;
+                    host.Observe24=Array.IndexOf(args,"--observe24")>=0;
                     return host.Start();
                 }
             }
         }catch(Exception e){
+            if(mode=="--check-attachment66")return 1;
+            if(mode==AutoLaunch.Argument && e is LayerDenied66){
+                Console.Error.WriteLine("Mizube desktop: access denied creating desktop surface (Win32 error 5).");
+                return 5;
+            }
             if(mode=="--host-test"||mode=="--probe"||mode=="--exit"||mode==AutoLaunch.Argument)Console.Error.WriteLine(e.ToString());
             else MessageBox.Show(e.Message,Title,MessageBoxButtons.OK,MessageBoxIcon.Error);
             return 1;

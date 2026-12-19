@@ -13,13 +13,14 @@ internal sealed class PerformanceLog {
     readonly string path;
     readonly int[] buckets=new int[1001];
     double start,last,max;
-    int count,gaps;
+    int count,gaps,framesInDay;
     bool mixed;
     string state,lastMode;
     int lastWidth,lastHeight;
     double lastRate;
     static int pending;
-    internal volatile bool Failed;
+    internal volatile bool Failed,Done66;
+    Soak66 soak;
     internal string Detail42=String.Empty;
     internal static bool Writing { get{return Volatile.Read(ref pending)!=0;} }
     int failures;
@@ -38,6 +39,7 @@ internal sealed class PerformanceLog {
     internal void Break(){last=0;}
     internal void Frame(double now){
         count++;
+        if(soak!=null && now<=soak.Deadline)framesInDay++;
         if(last>0 && now>last){
             double ms=(now-last)*1000;
             buckets[(int)Math.Min(1000,Math.Ceiling(ms*4))]++;
@@ -57,7 +59,9 @@ internal sealed class PerformanceLog {
     static string Number(double x){return x.ToString("0.##",CultureInfo.InvariantCulture);}
     static string MiB(double x){return Number(x/1048576.0);}
     internal void Poll(double now,string status,string mode,int w,int h,double fps){
-        if(Failed)return;
+        if(Failed || Done66)return;
+        if(soak==null)soak=new Soak66(now);
+        soak.Observe(now,status,framesInDay);
         double rate=Math.Round(fps,2);
         if(state!=null && (state!=status || lastMode!=mode || w!=lastWidth ||
                             h!=lastHeight || lastRate!=rate)){mixed=true;Break();}
@@ -69,14 +73,18 @@ internal sealed class PerformanceLog {
             mode+Detail42,w.ToString(),h.ToString(),Number(fps),
             interrupted?"NA":Number(count/duration),interrupted?"NA":Percentile(),
             interrupted || gaps==0?"NA":Number(max));
-        start=now;count=gaps=0;max=0;mixed=false;
+        var snapshot=soak.Capture();
+        start=now;count=gaps=framesInDay=0;max=0;mixed=false;
         Array.Clear(buckets,0,buckets.Length);
         if(interrupted)Break();
         // At most one asynchronous write. Never queue work behind slow I/O.
         if(Interlocked.CompareExchange(ref pending,1,0)!=0)return;
         try{
             if(ThreadPool.QueueUserWorkItem(delegate{
-                try{Write(frames,interrupted);failures=0;}
+                try{
+                    if(!Done66)Write(frames,interrupted,snapshot);
+                    failures=0;
+                }
                 catch(IOException){Failed=++failures>=3;} // a reader may briefly hold the previous file
                 catch(Exception e){Trace.WriteLine("Mizube performance log: "+e.Message);Failed=true;}
                 finally{Interlocked.Exchange(ref pending,0);}
@@ -84,7 +92,7 @@ internal sealed class PerformanceLog {
         }catch(Exception e){Trace.WriteLine("Mizube diagnostics worker: "+e.Message);}
         Failed=true;Interlocked.Exchange(ref pending,0);
     }
-    void Write(string frames,bool interrupted){
+    void Write(string frames,bool interrupted,Soak66.Sample snapshot){
         string row;
         using(var p=Process.GetCurrentProcess()){
             double now=Stopwatch.GetTimestamp()/(double)Stopwatch.Frequency;
@@ -110,9 +118,12 @@ internal sealed class PerformanceLog {
             }
             long dedicated,shared;
             bool gpu=GpuMemorySample.ForLog59(p.Id,out dedicated,out shared);
+            long bytes66=p.PrivateMemorySize64;
+            int handles66=p.HandleCount;
+            soak.Record(snapshot,bytes66,handles66,gpu?dedicated:-1,gpu?shared:-1);
             row=String.Join(",",DateTime.UtcNow.ToString("o",CultureInfo.InvariantCulture),
-                p.Id.ToString(),frames,cpuText,system,MiB(p.PrivateMemorySize64),MiB(p.WorkingSet64),
-                MiB(p.PeakWorkingSet64),p.HandleCount.ToString(),p.Threads.Count.ToString(),free,commitFree,
+                p.Id.ToString(),frames,cpuText,system,MiB(bytes66),MiB(p.WorkingSet64),
+                MiB(p.PeakWorkingSet64),handles66.ToString(),p.Threads.Count.ToString(),free,commitFree,
                 gpu?MiB(dedicated):"NA",gpu?MiB(shared):"NA");
         }
         Directory.CreateDirectory(Path.GetDirectoryName(path));
@@ -124,5 +135,7 @@ internal sealed class PerformanceLog {
             bytes=0;
         }
         File.AppendAllText(path,(bytes==0?Header+Environment.NewLine:"")+row+Environment.NewLine);
+        soak.Save(path,snapshot);
+        if(snapshot.Ended)Done66=true;
     }
 }

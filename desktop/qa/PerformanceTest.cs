@@ -115,10 +115,31 @@ class PerformanceTest {
                 Row(log,path,2);
                 Check(new FileInfo(prev).Length==512*1024 && new FileInfo(path).Length<1024,"bounded rotation");
             }
+            string summary=Path.ChangeExtension(path,"24h.json");
+            Check(File.Exists(summary) && File.ReadAllText(summary).Contains("\"periodEnded\":false"),"first checkpoint");
+            log.Poll(86401,"visible","hardware",7680,2160,120);
+            Row(log,path,3);
+            Check(log.Done66 && File.ReadAllText(summary).Contains("\"periodEnded\":true") &&
+                File.ReadAllText(summary).Contains("\"continuousVisibleCoverage\":false"),"elapsed vs continuous");
+            log.Poll(86432,"visible","hardware",7680,2160,120);
+            Check(!PerformanceLog.Writing && File.ReadAllLines(path).Length==3,"automatic stop");
+            var nextSession=new PerformanceLog(path,0);
+            nextSession.Poll(0,"visible","hardware",7680,2160,120);
+            for(int i=1;i<=30;i++){
+                nextSession.Frame(i-.1);
+                nextSession.Poll(i,"visible","hardware",7680,2160,120);
+            }
+            Row(nextSession,path,4);
+            Check(File.ReadAllText(Path.ChangeExtension(path,"24h.previous.json")).Contains("\"periodEnded\":true") &&
+                File.ReadAllText(summary).Contains("\"observedFrames\":30,"),"keep previous session");
+            Console.WriteLine("PASS RC66 opt-in worker checkpoint, discontinuous day, automatic stop and previous report");
             Console.WriteLine("PASS performance log: timing, memory, unavailable PID, sleep, rotation, invariant CSV");
         }finally{
             if(File.Exists(path))File.Delete(path);
             if(File.Exists(prev))File.Delete(prev);
+            File.Delete(Path.ChangeExtension(path,"24h.json"));
+            File.Delete(Path.ChangeExtension(path,"24h.previous.json"));
+            File.Delete(Path.ChangeExtension(path,"24h.json.tmp"));
             if(Directory.Exists(dir))Directory.Delete(dir);
         }
     }

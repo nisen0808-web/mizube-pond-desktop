@@ -64,7 +64,7 @@ internal sealed class VersionSettings {
     }
     // On the UI thread, hold the checked binaries open through the optional
     // asynchronous desktop switch. All shell link work stays on the STA.
-    internal Func<Func<Task<string>>,Task<string>> Prepare63(){
+    internal Func<Func<Task<string>>,Task<string>> Prepare63(Func<Task> preflight=null){
         Selection before=read();
         Require(!before.Managed,"屏保由系统策略管理，已保留原设置。");
         Require(before.Active=="1" && Same(Path.GetFileName(before.Path),"Mizube.scr"),
@@ -81,6 +81,11 @@ internal sealed class VersionSettings {
             using(var scr=File.OpenRead(Saver)){
                 Require(Product(Exe)==AutoLaunch.Release && Product(Saver)==AutoLaunch.Release &&
                         Digest(exe)==Digest(scr),"两个程序与本版不匹配，请重新完整解压。");
+                if(switchDesktop!=null){
+                    Require(preflight!=null,"缺少桌面图层检查，未切换。");
+                    Require(before.Matches(read()),"原有选择已变化，请重新核对。");
+                    await preflight();
+                }
                 Require(CanUpgrade(Product(before.Path)) && CanUpgrade(Product(link.OldTarget)) &&
                         before.Matches(read()),"原有选择已变化，请重新核对。");
                 bool change=!Same(before.Path,Saver);
@@ -141,6 +146,44 @@ internal static class SettingsApp {
         IntPtr result;
         SendMessageTimeout(new IntPtr(0xffff),0x1a,IntPtr.Zero,Desktop,2,100,out result);
     }
+    static string Session66(){
+        using(var identity=WindowsIdentity.GetCurrent())
+            return @"Local\Mizube.FourTrains."+identity.User.Value;
+    }
+    static void NoSaver66(string key){
+        EventWaitHandle h;
+        if(EventWaitHandle.TryOpenExisting(key+".saver",out h)){
+            h.Dispose();throw new IOException("屏保正在运行，请退出屏保后再切换桌面。");
+        }
+    }
+    // This mode creates only an invisible test surface and never owns the
+    // desktop gate. Don't stack children on repeated clicks after a timeout.
+    static Process pendingProbe66;
+    internal static int Probe66(string exe){
+        if(pendingProbe66!=null){
+            if(!pendingProbe66.HasExited)return -1;
+            pendingProbe66.Dispose();pendingProbe66=null;
+        }
+        pendingProbe66=Process.Start(new ProcessStartInfo(exe,"--check-attachment66"){
+            WorkingDirectory=Path.GetDirectoryName(exe),UseShellExecute=false,CreateNoWindow=true,
+            WindowStyle=ProcessWindowStyle.Hidden
+        });
+        if(!pendingProbe66.WaitForExit(8000))return -1;
+        int code=pendingProbe66.ExitCode;
+        pendingProbe66.Dispose();pendingProbe66=null;
+        return code;
+    }
+    internal static void Preflight66(string key,Func<int> probe){
+        NoSaver66(key);
+        int code=probe();
+        if(code!=0){
+            string reason=code==5?"Windows 拒绝创建桌面图层。":
+                code==3?"资源管理器的桌面图层尚未就绪。":
+                code==-1?"桌面图层检查超时。":"无法创建桌面图层，错误码 "+code+"。";
+            throw new IOException(reason+"当前桌面和设置未改动，可稍后重试或仅更新自启和屏保。");
+        }
+        NoSaver66(key);
+    }
     // Pin the one-desktop gate before inspecting this child's identity.
     // A subsequent desktop cannot acquire it while we hold this handle.
     internal static bool CancelStart65(string key,Process child){
@@ -164,13 +207,11 @@ internal static class SettingsApp {
     }
     // Invoked exclusively by the foreground update button. Stop only
     // the desktop via its own normal exit protocol. Never terminate a PID.
-    internal static string Switch57(VersionSettings settings){
-        string key=@"Local\Mizube.FourTrains."+WindowsIdentity.GetCurrent().User.Value;
+    static string Switch57(VersionSettings settings,bool observe24){
+        string key=Session66();
         string ready=key+".ready."+AutoLaunch.Release+".";
         EventWaitHandle h;
-        if(EventWaitHandle.TryOpenExisting(key+".saver",out h)){
-            h.Dispose();throw new IOException("屏保正在运行，请退出屏保后再切换桌面。");
-        }
+        NoSaver66(key);
         if(EventWaitHandle.TryOpenExisting(key+".stop",out h)){
             using(h)h.Set();
             int i=0;
@@ -180,22 +221,28 @@ internal static class SettingsApp {
                 Thread.Sleep(100);
             }
         }
-        var start=new ProcessStartInfo(settings.Exe,AutoLaunch.Argument){
+        NoSaver66(key);
+        var start=new ProcessStartInfo(settings.Exe,AutoLaunch.Argument+(observe24?" --observe24":"")){
             WorkingDirectory=Path.GetDirectoryName(settings.Exe),UseShellExecute=false
         };
         using(var child=Process.Start(start)){
-            for(int i=0;i<200;i++){
-                if(child.WaitForExit(100))throw new IOException("新版未持续运行，请核对当前桌面。");
-                if(!EventWaitHandle.TryOpenExisting(ready+child.Id,out h))continue;
-                bool ok;
-                using(h)ok=h.WaitOne(0);
-                if(ok && !child.WaitForExit(700))
-                    return "桌面、自启和屏保已更新到 "+AutoLaunch.Release+"。桌面进程 "+child.Id+" 已就绪。";
+            try{
+                var clock=Stopwatch.StartNew();
+                while(clock.ElapsedMilliseconds<20000){
+                    if(child.WaitForExit(100))throw new IOException("新版未持续运行，请核对当前桌面。");
+                    if(!EventWaitHandle.TryOpenExisting(ready+child.Id,out h))continue;
+                    bool ok;
+                    using(h)ok=h.WaitOne(0);
+                    if(ok && !child.WaitForExit(700))
+                        return "桌面、自启和屏保已更新到 "+AutoLaunch.Release+"。桌面进程 "+child.Id+" 已就绪。";
+                }
+                throw new IOException("等待桌面就绪超时。");
+            }catch(Exception error){
+                if(!CancelStart65(key,child))
+                    throw new IOException(error.Message+" 无法确认本次启动的进程已退出，请检查托盘。",error);
+                throw new IOException(error.Message+" 本次启动的进程已退出。",error);
             }
-            if(!CancelStart65(key,child))
-                throw new IOException("等待桌面就绪超时，无法确认本次启动的进程已退出，请检查托盘。");
         }
-        throw new IOException("等待桌面就绪超时，本次启动的进程已退出。");
     }
     [STAThread] static int Main(){
         Application.EnableVisualStyles();
@@ -213,19 +260,23 @@ internal static class SettingsApp {
                     BackColor=Color.White,TabStop=false,ScrollBars=ScrollBars.Vertical,Bounds=new Rectangle(26,60,680,247)};
                 var notice=new Label{Bounds=new Rectangle(24,315,684,48),ForeColor=Color.FromArgb(27,79,92)};
                 var run=new Button{Text="更新并运行新版桌面",Bounds=new Rectangle(25,370,215,38)};
+                var record=new CheckBox{Text="记录 24 小时",Bounds=new Rectangle(248,370,135,38),Checked=false};
                 var apply=new Button{Text="同时更新自启和屏保",Bounds=new Rectangle(386,370,195,38)};
                 var close=new Button{Text="关闭",Bounds=new Rectangle(593,370,110,38),DialogResult=DialogResult.Cancel};
-                window.Controls.AddRange(new Control[]{title,info,notice,run,apply,close});
+                window.Controls.AddRange(new Control[]{title,info,notice,run,record,apply,close});
                 window.CancelButton=close;window.ActiveControl=close;
                 Func<Func<Task<string>>,Task<string>> update=null;
                 Action refresh=delegate{
                     run.Enabled=apply.Enabled=false;info.Text=settings.Report();
                     try{
-                        update=settings.Prepare63();
+                        update=settings.Prepare63(delegate{
+                            notice.Text="正在检查能否创建桌面图层，尚未切换…";
+                            return Task.Run(()=>Preflight66(Session66(),()=>Probe66(settings.Exe)));
+                        });
                         if(info.Text!=settings.Report())throw new IOException("设置已变化，请关闭后重新核对。");
                         run.Enabled=true;apply.Enabled=!settings.Current();
-                        notice.Text=apply.Enabled?"左侧按钮同时更新桌面、自启和屏保。右侧仅更新自启和屏保。保留等待时间和恢复登录选项。":
-                            "登录快捷方式和屏保均已指向本版。当前桌面不会重启。";
+                        notice.Text=apply.Enabled?"左侧按钮更新并运行。勾选后仅本次在本机记录性能。右侧只更新登录和屏保，保留等待时间和恢复登录选项。":
+                            "登录和屏保已指向本版。可点左侧按钮重新运行，勾选后仅本次在本机记录性能。";
                     }catch(Exception ex){notice.Text=ex.Message;}
                 };
                 bool changing=false;
@@ -235,22 +286,23 @@ internal static class SettingsApp {
                 run.Click+=async delegate{
                     if(changing)return;
                     changing=true;
-                    run.Enabled=apply.Enabled=close.Enabled=false;
+                    run.Enabled=apply.Enabled=close.Enabled=record.Enabled=false;
                     try{
                         string result=await update(delegate{
                             notice.Text="已核对自启与屏保，正在切换动态桌面…";
-                            return Task.Run(()=>Switch57(settings));
+                            bool observe24=record.Checked;
+                            return Task.Run(()=>Switch57(settings,observe24));
                         });
                         refresh();notice.Text=result;run.Enabled=false;
                     }catch(Exception ex){
                         try{refresh();}catch{run.Enabled=apply.Enabled=false;}
-                        notice.Text="未完成切换，已尝试还原自启与屏保。"+ex.Message;
-                    }finally{changing=false;close.Enabled=true;}
+                        notice.Text="未完成切换。"+ex.Message;
+                    }finally{changing=false;close.Enabled=record.Enabled=true;}
                 };
                 apply.Click+=async delegate{
                     if(changing)return;
                     changing=true;
-                    run.Enabled=apply.Enabled=close.Enabled=false;
+                    run.Enabled=apply.Enabled=close.Enabled=record.Enabled=false;
                     try{
                         await update(null);
                         refresh();
@@ -258,7 +310,7 @@ internal static class SettingsApp {
                     }catch(Exception ex){
                         try{refresh();}catch{apply.Enabled=false;}
                         notice.Text="未完成更新。"+ex.Message;
-                    }finally{changing=false;close.Enabled=true;}
+                    }finally{changing=false;close.Enabled=record.Enabled=true;}
                 };
                 refresh();Application.Run(window);
             }
