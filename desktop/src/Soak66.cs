@@ -9,9 +9,9 @@ using System.Text;
 // gaps, sleep, pauses, zero visible frames or missing driver counters.
 internal sealed class Soak66 {
     const double Day=86400;
-    const int Unknown=0,Active=1,Pause=2,Saver=3,Sleep=4,Loading=5;
+    const int Unknown=0,Active=1,Pause=2,Saver=3,Sleep=4,Loading=5,Sliver=6,Throttled=7;
     internal struct Sample {
-        internal double elapsed,visible,noFrame,paused,saver,sleep,loading,unknown,longestGap;
+        internal double elapsed,visible,sliver,throttled,noFrame,paused,saver,sleep,loading,unknown,longestGap;
         internal int gaps;
         internal long frames,stamp;
         internal bool stableVisible,outside;
@@ -28,7 +28,9 @@ internal sealed class Soak66 {
     internal Soak66(double now){start=previous=now;}
     static int Kind(string status){
         switch(status){
-            case "visible":case "sliver":case "throttled":return Active;
+            case "visible":return Active;
+            case "sliver":return Sliver;
+            case "throttled":return Throttled;
             case "paused":case "window":case "covered":case "occluded":return Pause;
             case "sleep":return Sleep;
             case "saver":return Saver;
@@ -58,9 +60,12 @@ internal sealed class Soak66 {
         else if(kind==Loading)sample.loading+=dt;
         else if(frames==previousFrames)sample.noFrame+=dt;
         else if(dt>0){
-            sample.visible+=dt;
+            // Clipped and load-limited intervals are evidence of submissions,
+            // but never of a full day of ordinary visible playback.
+            if(kind==Sliver)sample.sliver+=dt;
+            else if(kind==Throttled)sample.throttled+=dt;
+            else{sample.visible+=dt;sample.stableVisible=true;}
             sample.frames+=frames-previousFrames;
-            sample.stableVisible=true;
         }else sample.unknown+=dt;
         previous=now;prior=kind;previousFrames=frames;sample.elapsed=elapsed;
     }
@@ -104,10 +109,12 @@ internal sealed class Soak66 {
         bool complete=point.Ended && readings>0 && missingBlocks==0 && first<=45 && Day-last<=45;
         return "{\"schema\":1,\"startedUtc\":\""+started+"\",\"elapsedSeconds\":"+Value(point.elapsed)+
             ",\"periodEnded\":"+(point.Ended?"true":"false")+
-            ",\"continuousVisibleCoverage\":"+(point.Ended && point.visible>=Day && point.unknown==0 && point.noFrame==0 && point.gaps==0?"true":"false")+
+            ",\"continuousVisibleCoverage\":"+(point.Ended && point.visible>=Day && point.sliver==0 && point.throttled==0 && point.unknown==0 && point.noFrame==0 && point.gaps==0?"true":"false")+
             ",\"processCoverageWithin45s\":"+(complete?"true":"false")+
             ",\"gpuEveryProcessSample\":"+(complete && gpuReadings==readings?"true":"false")+
             ",\"visibleWithFramesSeconds\":"+Value(point.visible)+
+            ",\"sliverWithFramesSeconds\":"+Value(point.sliver)+
+            ",\"throttledWithFramesSeconds\":"+Value(point.throttled)+
             ",\"observedFrames\":"+Value(point.frames)+
             ",\"visibleNoFrameSeconds\":"+Value(point.noFrame)+
             ",\"pausedSeconds\":"+Value(point.paused)+

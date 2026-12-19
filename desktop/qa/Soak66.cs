@@ -35,6 +35,23 @@ public sealed unsafe partial class Renderer {
         var end=drift.Capture();
         Require37(end.Ended && end.visible==86400 && end.frames==86400 &&
             end.outside && end.unknown==0,"partial interval at end of day");
+        foreach(string state in new[]{"sliver","throttled"}){
+            var limited=new Soak66(0);
+            for(int i=0;i<=86400;i++)limited.Observe(i,state,i*30);
+            var segment=limited.Capture();
+            limited.Record(segment,MiB,10,-1,-1);
+            Require37(segment.Ended && segment.visible==0 && !segment.stableVisible &&
+                (state=="sliver"?segment.sliver:segment.throttled)==86400 &&
+                segment.frames==86400*30 && limited.Report(segment).Contains("\"continuousVisibleCoverage\":false,") &&
+                limited.Report(segment).Contains("\"visibleResourceSamples\":0,"),"separate limited day "+state);
+        }
+        var switched=new Soak66(0);
+        for(int i=0;i<=86400;i++)switched.Observe(i,i<300?"visible":i<600?"sliver":i<900?"throttled":"visible",i*60);
+        var mix=switched.Capture();
+        Require37(mix.unknown==3 && mix.visible==85799 && mix.sliver==299 && mix.throttled==299 &&
+            mix.frames==86397*60 && switched.Report(mix).Contains("\"continuousVisibleCoverage\":false,"),
+            "transitions cannot count as continuous ordinary visible time");
+        Console.WriteLine("PASS RC66 separate 24h sliver, throttled and mixed samples, no ordinary continuous claim");
         var paused=new Soak66(0);
         for(int i=0;i<=86400;i++)paused.Observe(i,"window",0);
         var p=paused.Capture();
