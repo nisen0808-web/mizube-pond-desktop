@@ -3,6 +3,7 @@ using System.IO;
 using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Windows.Forms;
 
 // Exercise real shortcuts in an isolated directory. No real registry calls.
 // The test assembly's own Main is the only entry point.
@@ -24,6 +25,31 @@ internal static class SettingsCheck {
         using(var started=EventWaitHandle.OpenExisting(key+".test")){
             started.Set();
             return stop.WaitOne(15000)?0:4;
+        }
+    }
+    sealed class CloseWindow67 : Form {
+        protected override bool ShowWithoutActivation {get{return true;}}
+        internal void Escape(){ProcessDialogKey(Keys.Escape);}
+    }
+    // Exercise a modeless WinForms window, never the user's settings or desktop.
+    static void CheckClose67(int route){
+        using(var form=new CloseWindow67{ShowInTaskbar=false,Opacity=0,StartPosition=FormStartPosition.Manual,
+                Left=-30000,Top=-30000}){
+            var close=new Button{Text="关闭",CausesValidation=false};
+            form.Controls.Add(close);
+            bool changing=true;
+            int closed=0;
+            form.FormClosed+=delegate{closed++;};
+            SettingsApp.BindClose67(form,close,()=>changing);
+            form.Show();
+            close.Enabled=false;
+            close.PerformClick();form.Escape();form.Close();
+            Check(!form.IsDisposed && form.Visible && closed==0,"settings protected during update");
+            changing=false;close.Enabled=true;
+            if(route==0)close.PerformClick();
+            else if(route==1)form.Escape();
+            else form.Close();
+            Check(form.IsDisposed && closed==1,"RC67 settings close once by "+new[]{"button","Esc","window"}[route]);
         }
     }
     static void CheckTimeout65(){
@@ -160,6 +186,7 @@ internal static class SettingsCheck {
         string root=Path.Combine(Path.GetTempPath(),"Mizube QA "+Guid.NewGuid().ToString("N"));
         try{
             Directory.CreateDirectory(root);
+            for(int route=0;route<3;route++)CheckClose67(route);
             CheckTimeout65();
             string dir=AppDomain.CurrentDomain.BaseDirectory;
             var old=new AutoLaunch(root,root,Path.Combine(root,"Mizube.exe"));

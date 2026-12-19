@@ -79,6 +79,15 @@ internal sealed partial class VersionSettings {
 }
 
 internal static class SettingsApp {
+    // Application.Run owns a non-modal main window. DialogResult alone
+    // does not close it. Esc shares the button and the update guard.
+    internal static void BindClose67(Form window,Button close,Func<bool> changing){
+        window.CancelButton=close;
+        close.Click+=delegate{if(!changing())window.Close();};
+        window.FormClosing+=delegate(object sender,FormClosingEventArgs e){
+            if(e.CloseReason==CloseReason.UserClosing && changing())e.Cancel=true;
+        };
+    }
     static string Session66(){
         using(var identity=WindowsIdentity.GetCurrent())
             return @"Local\Mizube.FourTrains."+identity.User.Value;
@@ -193,13 +202,13 @@ internal static class SettingsApp {
                     BackColor=Color.White,TabStop=false,ScrollBars=ScrollBars.Vertical,Bounds=new Rectangle(26,60,680,247)};
                 var notice=new Label{Bounds=new Rectangle(24,315,684,48),ForeColor=Color.FromArgb(27,79,92)};
                 var run=new Button{Text="更新并运行新版桌面",Bounds=new Rectangle(25,370,215,38)};
-                var record=new CheckBox{Text="记录 24 小时",Bounds=new Rectangle(248,370,135,38),Checked=false};
-                var apply=new Button{Text="同时更新自启和屏保",Bounds=new Rectangle(386,370,195,38)};
+                var record=new CheckBox{Text="记录 24 小时",Bounds=new Rectangle(246,370,165,38),Checked=false};
+                var apply=new Button{Text="同时更新自启和屏保",Bounds=new Rectangle(415,370,196,38)};
                 var restart=new Button{Text="重启后应用",Bounds=new Rectangle(25,428,215,40)};
                 var hint=new Label{Text="先更新登录项，重启并登录后再更新屏保。\r\n当前桌面和屏保继续使用原版，不会自动重启。",Bounds=new Rectangle(252,425,446,62)};
-                var close=new Button{Text="关闭",Bounds=new Rectangle(593,370,110,38),DialogResult=DialogResult.Cancel};
+                var close=new Button{Text="关闭",Bounds=new Rectangle(620,370,83,38),CausesValidation=false};
                 window.Controls.AddRange(new Control[]{title,info,notice,run,record,apply,restart,hint,close});
-                window.CancelButton=close;window.ActiveControl=close;
+                window.ActiveControl=close;
                 Func<Func<Task<string>>,Task<string>> update=null;
                 Action queue=null;
                 Action refresh=delegate{
@@ -227,9 +236,7 @@ internal static class SettingsApp {
                     }catch(Exception ex){notice.Text=ex.Message;}
                 };
                 bool changing=false;
-                window.FormClosing+=delegate(object sender,FormClosingEventArgs e){
-                    if(changing && e.CloseReason==CloseReason.UserClosing)e.Cancel=true;
-                };
+                BindClose67(window,close,()=>changing);
                 run.Click+=async delegate{
                     if(changing)return;
                     changing=true;
