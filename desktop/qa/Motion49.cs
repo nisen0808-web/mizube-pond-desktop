@@ -15,7 +15,22 @@ public sealed unsafe partial class Renderer {
         }
         return n;
     }
+    // Inspect per-pair change counts as well as full hashes. Allows slight
+    // natural variation while catching a completely frozen adjacent frame
+    // or an isolated scene-wide step far larger than its neighbours.
+    static bool Smooth49(int[] values){
+        int[] sorted=(int[])values.Clone();
+        Array.Sort(sorted);
+        return sorted[0]>0 && sorted[sorted.Length-1]<=4L*sorted[sorted.Length/2];
+    }
     public static int Main(string[] args){
+        int[] trace=new int[]{100,105,110,99,102,96,101,99,98,104,98,97};
+        if(!Smooth49(trace))throw new Exception("Healthy series");
+        trace[4]=0;
+        if(Smooth49(trace))throw new Exception("Duplicate frame accepted");
+        trace[4]=700;
+        if(Smooth49(trace))throw new Exception("Single-frame spike accepted");
+        Console.WriteLine("PASS RC48 synthetic duplicate and spike rejected");
         System.Threading.Thread.CurrentThread.CurrentCulture=CultureInfo.InvariantCulture;
         ForceSoftware=true;Panorama=false;
         int total=0;
@@ -29,7 +44,7 @@ public sealed unsafe partial class Renderer {
                     try{
                         byte[] a=null,b=null;
                         for(int m=0;m<centers49.Length;m++){
-                            double center=centers49[m];int changed=0,local=0,water=0,max=0;
+                            int[] pairs49=new int[12];double center=centers49[m];int changed=0,local=0,water=0,max=0;
                             for(int i=-6;i<=6;i++){
                                 double t=center+i/120.0;
                                 r.Draw(t,t,false);
@@ -37,6 +52,7 @@ public sealed unsafe partial class Renderer {
                                 if(b.Length!=960*270*4)throw new Exception("Readback");
                                 if(i>-6){
                                     int d=Delta49(a,b,0,0,960,270);
+                                    pairs49[i+5]=d;
                                     if(d>0)changed++;
                                     max=Math.Max(max,d);
                                     local+=m<4?Delta49(a,b,0,67,960,109):m<11?Delta49(a,b,135,146,241,229):m<14?Delta49(a,b,265,221,404,270):d;
@@ -46,7 +62,7 @@ public sealed unsafe partial class Renderer {
                                 total++;
                                 var tmp=a;a=b;b=tmp;
                             }
-                            if(changed==0 || water==0 || local==0)throw new Exception("Stationary region: "+clips49[m]);
+                            if(!Smooth49(pairs49) || changed!=12 || water==0 || local==0)throw new Exception("Stationary region: "+clips49[m]);
                             Console.WriteLine("MOTION49 {0} cached={1} pairs={2}/12 region={3} water={4} maxDelta={5}",clips49[m],cached,changed,local,water,max);
                         }
                     }finally{r.Software=true;}

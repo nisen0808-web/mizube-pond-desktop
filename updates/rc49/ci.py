@@ -7,6 +7,7 @@ import sys
 import zipfile
 from pathlib import Path
 
+sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")
 root = Path.cwd()
 dist = root / "dist"
 src = dist / "Mizube_RC49_Source.zip"
@@ -95,7 +96,7 @@ def compare():
     manifest = "".join(sha(f)+"  "+f.name+"\n" for f in sorted(out.iterdir()))
     (out / "SHA256SUMS.txt").write_text(manifest, encoding="utf-8")
     (qa / "build.txt").write_text(os.environ["GITHUB_SHA"]+"\n"+sha(src)+"  "+src.name+"\n"+manifest,encoding="utf-8")
-    print("PASS RC49 portable output", [f.name for f in out.iterdir()])
+    print("PASS RC49 portable output", ascii(sorted(f.name for f in out.iterdir())))
 
 
 if __name__ == "__main__":

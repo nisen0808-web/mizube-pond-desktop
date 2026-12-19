@@ -1148,6 +1148,7 @@ public static partial class Host
             if(paused || ending)cadence42.Break();
             renderer.PlanWait(next-clock.Now,refresh);
             double drawStart=clock.Now;
+            long priorPresents42=renderer.Presented38;
             Renderer fresh=paused || ending ? null : replacement.TryFrame(renderer,now,
                 preview?win.surface.Handle:layer.Handle,width,height,sample,skyPosition+dt);
             // Attaching a replacement HWND can pump a synchronous suspend.
@@ -1159,11 +1160,12 @@ public static partial class Host
                 dirty=true;
             }
             if(!renderer.Occluded || power==null)needsStill=false;
-            if(!renderer.Occluded && !paused){
+            bool submitted42=renderer.Presented38>(fresh==null?priorPresents42:0L);
+            if(!renderer.Occluded && !paused && submitted42){
                 cadence42.Frame(clock.Now,period);
                 if(recording!=null)recording.Frame(clock.Now);
-            }else cadence42.Break();
-            if(!dirty && !paused && !renderer.Occluded) {
+            }else if(renderer.Occluded || paused)cadence42.Break();
+            if(!dirty && !paused && !renderer.Occluded && submitted42) {
                 bool waited=secondary?renderer.OutputSynced:renderer.CompositorSynced;
                 double wake=clock.Now;
                 if(!renderer.Software)guard.Submitted(wake,period);
