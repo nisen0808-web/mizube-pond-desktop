@@ -92,12 +92,12 @@ python restore-assets.py --dest Mizube --only Mizube_Four_Trains_Storyboard.png 
 
 | 目录 | 内容 |
 | --- | --- |
-| [concept4](work/living_master/concept4) | 新干线、双向行驶、倒影及四车分镜合成 |
-| [concept3](work/living_master/concept3) | 加长的两列普通车、鱼龟姿态与场景定位 |
-| [living2](work/living_master/living2) | 树叶、飞鸟、池水、动物动作与视频导出 |
-| [pkg](work/living_master/pkg) | 分层场景、铁轨遮挡、光影和水面 |
-| [smooth](work/living_master/smooth) | Windows 播放器与帧率检查工具 |
-| [still_fine](work/still_fine) · [still_perspective](work/still_perspective) | 原画拼接、透视和细节调整 |
+| [concept4](legacy/work/living_master/concept4) | 新干线、双向行驶、倒影及四车分镜合成 |
+| [concept3](legacy/work/living_master/concept3) | 加长的两列普通车、鱼龟姿态与场景定位 |
+| [living2](legacy/work/living_master/living2) | 树叶、飞鸟、池水、动物动作与视频导出 |
+| [pkg](legacy/work/living_master/pkg) | 分层场景、铁轨遮挡、光影和水面 |
+| [smooth](legacy/work/living_master/smooth) | Windows 播放器与帧率检查工具 |
+| [still_fine](legacy/work/still_fine) · [still_perspective](legacy/work/still_perspective) | 原画拼接、透视和细节调整 |
 
 v1.0.0 的素材文件按 SHA-256 去重，清单对应 1,642 个路径，完整还原约 4.10 GB。[文件清单](manifest.json) · [下载包 SHA-256](SHA256SUMS)
 

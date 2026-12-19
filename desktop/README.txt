@@ -110,3 +110,16 @@ Foot30 固定检查两次全身抖毛时四个脚掌中心与趾端轮廓。Paci
   python field.py
   python butterflies.py
   这些工具只在制作阶段使用。
+
+3.1 优化
+纹理：宽高都是 4 的倍数的 32 张纹理由 compress.py 预先压缩成 BC7，放在 assets\bc7\*.dds.gz，带完整 mip 链和预乘透明度。
+  Build.cmd 和 build.py 会自动用 .dds.gz 替换同名 PNG，其余 40 张仍按 PNG 编入。显存约由 900 MB 降到约 320 MB，启动时也少解码约 90 MB 的 PNG。
+  修改任何纹理后，在本目录运行 python compress.py（需要 Pillow、NumPy、etcpak），只重新压缩改过的文件。
+  python compress.py --check 只核对 assets\bc7\sources.txt 里的 SHA-256，CI 用它防止 PNG 改了但忘记重新压缩。
+  若某张纹理不想压缩，把名字加进 compress.py 的 KEEP_PNG 再运行一次即可。BC7 需要 Direct3D 功能级别 11_0，更老的显卡改用 WARP。
+渲染：Explorer 重建桌面图层时只重建交换链，设备和纹理保留。只有设备丢失（DXGI_ERROR_DEVICE_REMOVED 等）才完整重建。
+暂停：任何可见窗口盖住该屏幕的工作区（最大化窗口即可）就暂停，不再只看前台窗口。透明、工具窗口和不可激活的覆盖层不计。
+  锁屏、远程断开、显示器熄灭时暂停。使用电池或节能模式时默认最高 30 帧/秒，可在托盘关闭。
+设置与日志：%LOCALAPPDATA%\Mizube Desktop\settings.v1 保存帧率上限、画面、屏幕和节能选项。
+  同目录的 mizube.log 记录启动、显卡、桌面结构、暂停原因和异常，超过 512 KB 轮换为 mizube.log.1。
+CI：.github/workflows/build.yml 在 windows-latest 上编译 Mizube.exe 和 Check.exe，运行 test-time，并用 WARP 渲染几帧上传。

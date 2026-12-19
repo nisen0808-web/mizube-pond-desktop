@@ -38,6 +38,7 @@ public static class Host
         [FieldOffset(8)] public uint denominator;
     }
     [DllImport("dwmapi.dll")] static extern int DwmGetCompositionTimingInfo(IntPtr hwnd,ref CompositionTiming timing);
+    [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr hwnd,int attribute,out int value,int size);
     delegate bool WindowEnum(IntPtr h, IntPtr data);
     [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr ctx);
     [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern IntPtr FindWindow(string c,string t);
@@ -400,8 +401,9 @@ public static class Host
         readonly EventWaitHandle stop,activate;
         readonly ApplicationContext app=new ApplicationContext();
         readonly ToolStripMenuItem[] rateItems=new ToolStripMenuItem[Rates.Length];
-        ToolStripMenuItem pause,monitor,frameRate;
+        ToolStripMenuItem pause,monitor,frameRate,saver;
         NotifyIcon tray;
+        Power power;
         ContextMenuStrip menu;
         Player win;
         Surface layer;
@@ -411,7 +413,8 @@ public static class Host
         double refresh=60,scheduledPeriod;
         double next,poll,baseTime,position,skyPosition,retry,attachedAt;
         IntPtr lastRequest;
-        bool paused,suspended,ending,busy;
+        bool paused,suspended,ending,busy,economized;
+        string coveredBy;
         public bool dirty=true;
         public Runner(bool isPreview,EventWaitHandle stopEvent,EventWaitHandle openEvent) {
             preview=isPreview;stop=stopEvent;activate=openEvent;
@@ -442,6 +445,13 @@ public static class Host
             dirty=true;
         }
         public void End(){if(!ending){ending=true;app.ExitThread();}}
+        // On battery or in energy saver the desktop draws at most 30 frames a second.
+        bool Economy {get{return !preview && Settings.Saver && power!=null && power.Economy;}}
+        int EffectiveCap {get{return Economy?(cap==0?30:Math.Min(cap,30)):cap;}}
+        void Remember() {
+            if(preview)return;
+            Settings.Cap=cap;Settings.Panorama=Renderer.Panorama;Settings.Monitor=target;Settings.Save();
+        }
         void ConfigureFirstRun() {
             if(preview||FromLogin||startupChecked)return;
             startupChecked=true;
@@ -469,13 +479,17 @@ public static class Host
             frameRate=new ToolStripMenuItem("帧率上限");
             for(int i=0;i<Rates.Length;i++){
                 int n=i;
-                rateItems[i]=new ToolStripMenuItem(RateName(Rates[i]),null,delegate{cap=Rates[n];dirty=true;});
+                rateItems[i]=new ToolStripMenuItem(RateName(Rates[i]),null,delegate{cap=Rates[n];dirty=true;Remember();});
                 frameRate.DropDownItems.Add(rateItems[i]);
             }
             menu.Items.Add(frameRate);
+            saver=new ToolStripMenuItem("用电池或节能模式时降到 30 帧",null,delegate{
+                Settings.Saver=!Settings.Saver;Remember();dirty=true;
+            });
+            menu.Items.Add(saver);
             var picture=new ToolStripMenuItem("画面");
-            var fill=picture.DropDownItems.Add("铺满屏幕",null,delegate{Renderer.Panorama=false;dirty=true;}) as ToolStripMenuItem;
-            var whole=picture.DropDownItems.Add("显示全景",null,delegate{Renderer.Panorama=true;dirty=true;}) as ToolStripMenuItem;
+            var fill=picture.DropDownItems.Add("铺满屏幕",null,delegate{Renderer.Panorama=false;dirty=true;Remember();}) as ToolStripMenuItem;
+            var whole=picture.DropDownItems.Add("显示全景",null,delegate{Renderer.Panorama=true;dirty=true;Remember();}) as ToolStripMenuItem;
             menu.Items.Add(picture);
             monitor=new ToolStripMenuItem("显示器");
             menu.Items.Add(monitor);
@@ -498,7 +512,9 @@ public static class Host
                 catch{login.Checked=false;}
 #endif
                 for(int i=0;i<Rates.Length;i++)rateItems[i].Checked=cap==Rates[i];
-                frameRate.Text=renderer!=null&&renderer.Software?"帧率上限（软件渲染，最高 30 帧）":"帧率上限（当前屏幕 "+hz+" Hz）";
+                frameRate.Text=renderer!=null&&renderer.Software?"帧率上限（软件渲染，最高 30 帧）":
+                    Economy?"帧率上限（节能中，最高 30 帧）":"帧率上限（当前屏幕 "+hz+" Hz）";
+                saver.Checked=Settings.Saver;
                 fill.Checked=!Renderer.Panorama;whole.Checked=Renderer.Panorama;
                 while(monitor.DropDownItems.Count>0) {
                     var first=monitor.DropDownItems[0];monitor.DropDownItems.RemoveAt(0);first.Dispose();
@@ -508,25 +524,45 @@ public static class Host
                     string device=s.DeviceName;
                     var item=new ToolStripMenuItem(String.Format("屏幕 {0}   {1} × {2}{3}",n++,s.Bounds.Width,s.Bounds.Height,s.Primary?"   主屏":""));
                     item.Checked=device==target;
-                    item.Click+=delegate{target=device; poll=0;dirty=true;};
+                    item.Click+=delegate{target=device; poll=0;dirty=true;Remember();};
                     monitor.DropDownItems.Add(item);
                 }
             };
             menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add("打开日志文件夹",null,delegate{
+                try{
+                    System.IO.Directory.CreateDirectory(Settings.Folder);
+                    using(Process.Start(new ProcessStartInfo("explorer.exe","\""+Settings.Folder+"\""){UseShellExecute=true})){}
+                }catch(Exception ex){MessageBox.Show(ex.Message,Title);}
+            });
             menu.Items.Add("退出，恢复原桌面",null,delegate{End();});
             tray=new NotifyIcon{Icon=emblem,Text=Title+"  ·  正在播放",ContextMenuStrip=menu,Visible=true};
             tray.MouseClick+=delegate(object sender,MouseEventArgs e){if(e.Button==MouseButtons.Left)ShowMenu();};
         }
         void ShowMenu(){if(menu!=null&&!menu.Visible)menu.Show(Cursor.Position);}
-        void Release() {
+        // keepDevice: Explorer only rebuilt its windows. Keep the Direct3D
+        // device and the textures, and drop the swap chain with the window.
+        void Release(bool keepDevice=false) {
             if(renderer!=null) {
-                var r=renderer; renderer=null;
-                try{r.Dispose();}finally{width=height=0;}
+                bool kept=false;
+                if(keepDevice) {
+                    try{renderer.Detach();kept=true;}catch(Exception e){Log.Write("detach: "+e.Message);}
+                }
+                if(!kept) {
+                    var r=renderer; renderer=null;
+                    try{r.Dispose();}finally{width=height=0;}
+                }
+                width=height=0;
             }
             if(layer!=null){layer.Dispose();layer=null;}
         }
         void Load(IntPtr hwnd,int w,int h) {
-            renderer=new Renderer(hwnd,w,h);
+            if(renderer==null) {
+                var watch=Stopwatch.StartNew();
+                renderer=new Renderer(hwnd,w,h);
+                Log.Write(String.Format("renderer: {0}{1}, textures {2} MB, loaded in {3} ms",renderer.Adapter,
+                    renderer.Software?" (WARP)":"",renderer.TextureBytes>>20,watch.ElapsedMilliseconds));
+            } else renderer.Attach(hwnd,w,h);
             width=w;height=h;dirty=true;next=0;
         }
         void BeginDesk() {
@@ -544,20 +580,41 @@ public static class Host
             layer.Place(s.Bounds,true);
             attachedAt=clock.Now;
             dirty=true;
+            Log.Write(String.Format("desktop: {0} {1} {2} {3:F2} Hz, {4} shell",s.DeviceName,s.Bounds,s.Primary?"primary":"",refresh,
+                desk.Raised?"raised":"classic"));
             ConfigureFirstRun();
         }
         void Recover(Exception e) {
-            Release();
+            bool lost=renderer==null || Renderer.DeviceLost(e);
+            Log.Write(String.Format("recover #{0}{1}: {2}",tries+1,lost?" (device)":"",e));
+            Release(!lost);
             // Explorer may still be constructing the desktop at logon.
             // Keep pumping messages during the wait, including Stop requests.
             if(++tries>(FromLogin?46:14))throw new InvalidOperationException("动态桌面未能启动，原壁纸保持不变。\n请确认资源管理器正常运行，并从已解压的文件夹打开程序。\n\n"+e.Message,e);
             retry=clock.Now+(FromLogin?2.0:tries<=3?.28:1.0);
         }
-        bool Covered(Rectangle b) {
-            var fg=GetForegroundWindow();
-            if(fg==Z||fg==layer.desk.prog||fg==layer.desk.parent||fg==layer.desk.iconRoot||IsIconic(fg)||!IsWindowVisible(fg))return false;
-            RC r;
-            return GetWindowRect(fg,out r) && r.l<=b.Left && r.t<=b.Top && r.r>=b.Right && r.b>=b.Bottom;
+        // Any visible window that fills the work area hides the wallpaper on
+        // that display: a maximised window leaves only the taskbar, and this
+        // also holds when the focus is on another display.
+        bool Covered(Screen s) {
+            Rectangle area=s.WorkingArea;
+            bool covered=false;
+            var desk=layer.desk;
+            EnumWindows(delegate(IntPtr h,IntPtr unused) {
+                if(h==desk.prog||h==desk.parent||h==desk.iconRoot||!IsWindowVisible(h)||IsIconic(h))return true;
+                RC r;
+                if(!GetWindowRect(h,out r) || r.l>area.Left || r.t>area.Top || r.r<area.Right || r.b<area.Bottom)return true;
+                // Click-through overlays, tool windows and non-activating or
+                // see-through topmost layers (game and recorder overlays) do not hide anything.
+                int ex=GetWindowLong(h,-20);
+                if((ex&(Transparent|0x80|NoActivate))!=0 || ((ex&Layered)!=0 && (ex&0x8)!=0))return true;
+                int cloaked;
+                if(DwmGetWindowAttribute(h,14,out cloaked,4)==0 && cloaked!=0)return true;
+                string c=Class(h);
+                if(c=="WorkerW"||c=="Progman")return true;
+                covered=true;coveredBy=c;return false;
+            },Z);
+            return covered;
         }
         void Survey() {
             bool sleep;
@@ -574,19 +631,24 @@ public static class Host
                     layer.Place(s.Bounds,true);
                     dirty=true;
                 }
-                sleep=Covered(s.Bounds);
+                sleep=Covered(s)||(power!=null&&power.Asleep);
                 if(clock.Now-attachedAt>10)tries=0;
             }
             if(sleep!=suspended) {
                 FreezeAt(clock.Now); suspended=sleep;dirty=true;
+                if(!preview)Log.Write(!sleep?"resume":power!=null&&power.Asleep?
+                    String.Format("pause: locked={0} disconnected={1} display off={2}",power.Locked,power.Disconnected,power.DisplayOff):
+                    "pause: covered by "+coveredBy);
             }
+            bool economy=Economy;
+            if(economy!=economized){economized=economy;dirty=true;Log.Write(economy?"power: economy, 30 fps":"power: normal");}
         }
         void Step() {
             double now=clock.Now;
             if(!preview) {
                 if(stop.WaitOne(0)){End();return;}
                 if(activate.WaitOne(0))ShowMenu();
-                if(renderer==null) {
+                if(layer==null) {
                     if(now<retry){clock.Wait(Math.Min(.10,retry-now));return;}
                     BeginDesk(); poll=0;
                 }
@@ -600,7 +662,7 @@ public static class Host
                 width=size.Width;height=size.Height; dirty=true;
             }
             int sync;
-            double period=Cadence(refresh,cap,renderer.Software,out sync);
+            double period=Cadence(refresh,EffectiveCap,renderer.Software,out sync);
             renderer.SyncInterval=sync;
             now=clock.Now;
             // Absolute deadlines: Present may have already waited for the next
@@ -638,6 +700,14 @@ public static class Host
                 Load(win.surface.Handle,Math.Max(1,win.surface.Width),Math.Max(1,win.surface.Height));
                 Seek(5.0);
             }else{
+                Settings.Load();
+                cap=Settings.Cap;Renderer.Panorama=Settings.Panorama;target=Settings.Monitor;
+                Log.Write(String.Format("start {0} {1}, {2}, cap {3}, panorama {4}",
+                    typeof(Host).Assembly.GetName().Version,FromLogin?"--login":"--desktop",Environment.OSVersion,cap,Renderer.Panorama));
+                try{
+                    power=new Power();
+                    power.Changed+=delegate{poll=0;dirty=true;};
+                }catch(Exception e){power=null;Log.Write("power: "+e.Message);}
                 BuildTray();
                 try{BeginDesk();}catch(Exception e){Recover(e);}
                 Seek(0);
@@ -651,6 +721,7 @@ public static class Host
             ending=true;
             if(tray!=null){tray.Visible=false;tray.Dispose();}
             if(menu!=null)menu.Dispose();
+            if(power!=null){power.Dispose();power=null;}
             Release();
             if(win!=null)win.Dispose();
             app.Dispose();clock.Dispose();
@@ -755,6 +826,7 @@ public static class Host
                 }
             }
         }catch(Exception e){
+            if(mode!="--host-test"&&mode!="--probe")Log.Write("fatal: "+e);
             if(mode=="--host-test"||mode=="--probe"||mode=="--exit"||mode==AutoLaunch.Argument)Console.Error.WriteLine(e.ToString());
             else MessageBox.Show(e.Message,Title,MessageBoxButtons.OK,MessageBoxIcon.Error);
             return 1;

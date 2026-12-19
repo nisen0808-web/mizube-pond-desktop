@@ -8,5 +8,7 @@ if test:
  options+=['/target:exe','/define:TEST','/out:Check.exe','Test.cs']
  if not Path('src/Aquatic.cs').exists():options.append('/define:EARLY')
 else:options+=['/target:winexe','/out:Mizube.exe']
-options+=['/resource:'+str(f)+','+f.name for f in sorted(Path('assets').glob('*.png'))]
+for f in sorted(Path('assets').glob('*.png')):
+ baked=Path('assets/bc7')/(f.stem+'.dds.gz')
+ options.append('/resource:'+str(baked)+','+baked.name if baked.exists() else '/resource:'+str(f)+','+f.name)
 sys.exit(subprocess.call([str(Path(os.environ['WINDIR'])/'Microsoft.NET/Framework64/v4.0.30319/csc.exe'),*options,*map(str,files)]))
