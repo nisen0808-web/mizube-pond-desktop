@@ -36,7 +36,7 @@
                 case 1:r.renderer.PoolLoading=true;break;
                 case 2:r.renderer.WindowDecodePending=true;break;
                 case 3:r.releaseAt=2;break;
-                case 4:r.saverSleepUntil=12;break;
+                case 4:r.power.Set(true);r.saverSleepUntil=12;break;
                 case 5:r.waking=true;break;
                 case 6:r.replacement.Busy=true;break;
                 case 7:r.replacement.Ready=true;break;
@@ -46,6 +46,8 @@
             r.Tick(0,false,true);
             Check(!r.darkIdle27 && r.clock.delay==.25 && r.desktopLease.owns,"unsafe entry "+i);
         }
+        r=Parked33();r.saverSleepUntil=12;r.Tick(0,false,true);
+        Check(r.saverSleepUntil==0 && r.darkIdle27,"prior interval must reset on a new suspend edge");
         var rng=new Random(330071);
         int detaches33=0;
         for(int i=0;i<10000;i++){
