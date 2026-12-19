@@ -1,5 +1,7 @@
 using System;
 using System.IO;
+using System.Diagnostics;
+using System.Threading;
 using System.Threading.Tasks;
 
 // Exercise real shortcuts in an isolated directory. No real registry calls.
@@ -13,10 +15,41 @@ internal static class SettingsCheck {
         try{action();}catch(IOException){Console.WriteLine("PASS "+name);return;}
         throw new Exception("FAIL "+name);
     }
-    [STAThread] static int Main(){
+    // Use a unique namespace with no access to user desktop events.
+    static int Pending65(string key){
+        if(!key.StartsWith(@"Local\Mizube.QA65.",StringComparison.Ordinal))return 3;
+        using(var self=Process.GetCurrentProcess())
+        using(var stop=new EventWaitHandle(false,EventResetMode.ManualReset,key+".stop"))
+        using(var marker=new EventWaitHandle(false,EventResetMode.ManualReset,key+".ready."+AutoLaunch.Release+"."+self.Id))
+        using(var started=EventWaitHandle.OpenExisting(key+".test")){
+            started.Set();
+            return stop.WaitOne(15000)?0:4;
+        }
+    }
+    static void CheckTimeout65(){
+        string key=@"Local\Mizube.QA65."+Guid.NewGuid().ToString("N");
+        using(var self=Process.GetCurrentProcess())
+        using(var started=new EventWaitHandle(false,EventResetMode.ManualReset,key+".test"))
+        using(var child=Process.Start(new ProcessStartInfo(self.MainModule.FileName,"--pending65 "+key){
+            UseShellExecute=false,CreateNoWindow=true})){
+            Check(started.WaitOne(6000),"RC65 pending isolated child established");
+            try{
+                Check(!SettingsApp.CancelStart65(key,self) && !child.WaitForExit(150),
+                    "RC65 mismatched PID cannot stop another instance");
+                Check(SettingsApp.CancelStart65(key,child) && child.HasExited && child.ExitCode==0,
+                    "RC65 timed-out child stopped normally before rollback");
+                Check(SettingsApp.CancelStart65(key,child),"RC65 exited child handled");
+            }finally{
+                if(!child.HasExited)using(var stop=EventWaitHandle.OpenExisting(key+".stop"))stop.Set();
+            }
+        }
+    }
+    [STAThread] static int Main(string[] args){
+        if(args.Length==2 && args[0]=="--pending65")return Pending65(args[1]);
         string root=Path.Combine(Path.GetTempPath(),"Mizube QA "+Guid.NewGuid().ToString("N"));
         try{
             Directory.CreateDirectory(root);
+            CheckTimeout65();
             string dir=AppDomain.CurrentDomain.BaseDirectory;
             var old=new AutoLaunch(root,root,Path.Combine(root,"Mizube.exe"));
             var login=new AutoLaunch(root,root,Path.Combine(dir,"Mizube.exe"));

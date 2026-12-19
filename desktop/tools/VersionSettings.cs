@@ -141,6 +141,27 @@ internal static class SettingsApp {
         IntPtr result;
         SendMessageTimeout(new IntPtr(0xffff),0x1a,IntPtr.Zero,Desktop,2,100,out result);
     }
+    // Pin the one-desktop gate before inspecting this child's identity.
+    // A subsequent desktop cannot acquire it while we hold this handle.
+    internal static bool CancelStart65(string key,Process child){
+        try{
+            if(child.HasExited)return true;
+            EventWaitHandle gate,identity;
+            if(!EventWaitHandle.TryOpenExisting(key+".stop",out gate))return child.HasExited;
+            using(gate){
+                if(!EventWaitHandle.TryOpenExisting(key+".ready."+AutoLaunch.Release+"."+child.Id,out identity))
+                    return child.HasExited;
+                using(identity){
+                    if(child.HasExited)return true;
+                    if(!gate.Set())return false;
+                }
+            }
+            return child.WaitForExit(5000);
+        }catch(UnauthorizedAccessException){return false;}
+        catch(WaitHandleCannotBeOpenedException){return false;}
+        catch(System.ComponentModel.Win32Exception){return false;}
+        catch(InvalidOperationException){return false;}
+    }
     // Invoked exclusively by the foreground update button. Stop only
     // the desktop via its own normal exit protocol. Never terminate a PID.
     internal static string Switch57(VersionSettings settings){
@@ -171,8 +192,10 @@ internal static class SettingsApp {
                 if(ok && !child.WaitForExit(700))
                     return "桌面、自启和屏保已更新到 "+AutoLaunch.Release+"。桌面进程 "+child.Id+" 已就绪。";
             }
+            if(!CancelStart65(key,child))
+                throw new IOException("等待桌面就绪超时，无法确认本次启动的进程已退出，请检查托盘。");
         }
-        throw new IOException("尚未收到桌面就绪通知，请检查托盘。");
+        throw new IOException("等待桌面就绪超时，本次启动的进程已退出。");
     }
     [STAThread] static int Main(){
         Application.EnableVisualStyles();
