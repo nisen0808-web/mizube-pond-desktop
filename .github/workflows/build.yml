@@ -1,0 +1,47 @@
+name: Build Mizube Desktop from source
+on:
+  push:
+    branches: [main]
+    paths: ['desktop/**', '.github/workflows/build.yml']
+  pull_request:
+    paths: ['desktop/**', '.github/workflows/build.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: cmd
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: BC7 textures match their PNG sources
+        run: python compress.py --check
+      - name: Build Mizube.exe with the system C# compiler
+        run: Build.cmd
+      - name: Build Check.exe
+        run: Build.cmd test
+      - name: Railway timing (144,000 samples)
+        run: Check.exe test-time
+      - name: Render reference frames with WARP
+        run: Check.exe test-warp 1920 540 9.1 81.1 153.45 227.45 384.625
+      - name: Report sizes
+        shell: pwsh
+        run: |
+          Get-Item Mizube.exe, Check.exe | Format-Table Name, @{n='MB';e={[math]::Round($_.Length/1MB,1)}}
+          (Get-FileHash Mizube.exe -Algorithm SHA256).Hash
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mizube-desktop-${{ github.sha }}
+          path: |
+            desktop/Mizube.exe
+            desktop/qa/test-warp-*.png
+          retention-days: 14
