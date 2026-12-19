@@ -132,6 +132,26 @@ class PerformanceTest {
             Row(nextSession,path,4);
             Check(File.ReadAllText(Path.ChangeExtension(path,"24h.previous.json")).Contains("\"periodEnded\":true") &&
                 File.ReadAllText(summary).Contains("\"observedFrames\":30,"),"keep previous session");
+            string diagnostic=File.ReadAllText(summary);
+            Check(diagnostic.Contains("\"visibleFrameGaps500ms\":29,") &&
+                  diagnostic.Contains("\"longestVisibleGapOverThresholdMs\":1000,") &&
+                  diagnostic.Contains("\"lastGap500msAtSeconds\":29.9,") &&
+                  diagnostic.Contains("\"visibleNoFrameRuns2s\":0,") &&
+                  diagnostic.Contains("\"privateGrowthRuns128MiB\":null,"),"worker writes bounded timing indicators");
+            var interrupted=new PerformanceLog(path,0);
+            interrupted.Poll(0,"visible","hardware",7680,2160,120);
+            for(int i=1;i<=30;i++){
+                if(i<=2 || i>=6)interrupted.Frame(i-.1);
+                if(i==2)interrupted.Break();
+                if(i>6)interrupted.Break();
+                interrupted.Poll(i,"visible","hardware",7680,2160,120);
+            }
+            Row(interrupted,path,5);
+            diagnostic=File.ReadAllText(summary);
+            Check(diagnostic.Contains("\"visibleFrameGaps500ms\":0,") &&
+                  diagnostic.Contains("\"visibleNoFrameRuns2s\":1,") &&
+                  diagnostic.Contains("\"longestVisibleNoFrameSeconds\":3,"),"ignore stale inter-frame delays after explicit breaks");
+            Console.WriteLine("PASS RC67 async writer records visible frame intervals and no-frame runs separately");
             Console.WriteLine("PASS RC66 opt-in worker checkpoint, discontinuous day, automatic stop and previous report");
             Console.WriteLine("PASS performance log: timing, memory, unavailable PID, sleep, rotation, invariant CSV");
         }finally{

@@ -2,7 +2,81 @@ using System;
 using System.IO;
 
 public sealed unsafe partial class Renderer {
+    static void TestAnomalies67(){
+        const long MiB=1048576;
+        var log=new Soak66(400);
+        log.Observe(400,"visible",0);
+        log.LongFrame67(400.2,499);
+        log.LongFrame67(400.75,750);
+        log.Observe(401,"visible",20);
+        for(int i=2;i<=5;i++)log.Observe(400+i,"visible",20);
+        log.LongFrame67(405.5,500);
+        log.Interrupt67();log.Observe(406,"visible",21);
+        log.LongFrame67(406.8,800);
+        log.Observe(407,"window",22);
+        log.Observe(408,"sleep",22);
+        log.Observe(459,"visible",23);
+        log.Observe(460,"visible",24);
+        log.LongFrame67(460.9,900);
+        log.ResetCadence67();log.Observe(461,"visible",25);
+        log.Observe(462,"visible",26,1);
+        log.Observe(463,"visible",26,1);
+        log.Observe(464,"visible",26,1);
+        log.Observe(465,"visible",26,1);
+        var c=log.Capture();
+        Require37(c.slowFrames==1 && c.slowestMs==750 && c.lastSlow==.75 &&
+            c.freezes==1 && c.longestFreeze==4 && c.lastFreeze==1 && c.gaps==1,
+            "continuous, eligible intervals only; no pause, rate, gap or sleep false positives");
+
+        var growth=new Soak66(0);
+        growth.Observe(0,"visible",0);
+        Soak66.Sample point=new Soak66.Sample();
+        for(int i=1;i<=16;i++){
+            for(int j=1;j<=30;j++)growth.Observe((i-1)*30+j,"visible",j);
+            point=growth.Capture();
+            bool elevated=i==6 || (i>=9 && i<=13);
+            long bytes=(elevated?640L:512L)*MiB;
+            int handles=elevated?328:200;
+            growth.Record(point,bytes,handles,i==2?100*MiB:-1,50*MiB,
+                          i==1?long.MaxValue:i==3?-1:16*MiB,32*MiB);
+            if(i==10)Require37(growth.Report(point).Contains("\"privateGrowthRuns128MiB\":null"),
+                "baseline and duration required");
+        }
+        string report=growth.Report(point);
+        Require37(report.Contains("\"privateGrowthRuns128MiB\":1,") &&
+            report.Contains("\"handleGrowthRuns128\":1,") &&
+            report.Contains("\"lastPrivateGrowthSeconds\":330,") &&
+            report.Contains("\"lastHandleGrowthSeconds\":330") &&
+            report.Contains("\"gpuAvailableSamples\":1,") &&
+            report.Contains("\"gpuCombinedPeakMiB\":150,") &&
+            report.Contains("\"dxgiFallbackSamples\":13,") &&
+            report.Contains("\"dxgiCombinedPeakMiB\":48,"),"sustained growth and disjoint GPU sources");
+
+        foreach(string variant in new[]{"sleep","missing","break","spike","invalid"}){
+            var clean=new Soak66(0);
+            clean.Observe(0,"visible",0);
+            for(int i=1;i<=28;i++){
+                for(int j=1;j<=30;j++){
+                    if(variant=="break" && i==12 && j==4)clean.Interrupt67();
+                    string status=variant=="sleep" && i==12 && j==4?"sleep":"visible";
+                    clean.Observe((i-1)*30+j,status,j);
+                }
+                point=clean.Capture();
+                if(variant=="missing" && i==12)continue;
+                bool high=variant=="spike"?i==12 || i==13:i>=12;
+                long bytes=variant=="invalid" && i==12?-1:(high?700:500)*MiB;
+                clean.Record(point,bytes,high?500:200,-1,-1);
+            }
+            report=clean.Report(point);
+            Require37(report.Contains("\"privateGrowthRuns128MiB\":0,") &&
+                report.Contains("\"handleGrowthRuns128\":0,") &&
+                report.Contains("\"dxgiCombinedPeakMiB\":null,"),"ignore discontinuous growth "+variant);
+        }
+        Console.WriteLine("PASS RC67 frame stalls, sustained growth and separate DXGI fallback, excluded transitions and gaps");
+    }
+
     internal static void TestSoak66(){
+        TestAnomalies67();
         const long MiB=1048576;
         var monitor=new Soak66(90);
         monitor.Observe(90,"visible",0);

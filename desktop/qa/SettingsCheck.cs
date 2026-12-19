@@ -80,6 +80,80 @@ internal static class SettingsCheck {
                 "RC66 preflight failures preserve original link and saver without stopping desktop");
         }
     }
+    // All programs, real .lnk files and state files here are isolated
+    // copies. Counter values, current user and registry selection are fake.
+    static void RestartChecks67(string root,string baseDir){
+        string oldDir=Path.Combine(root,"prev"),next=Path.Combine(root,"next");
+        foreach(string dir in new[]{oldDir,next}){
+            Directory.CreateDirectory(dir);
+            foreach(string file in new[]{"Mizube.exe","Mizube.scr"})
+                File.Copy(Path.Combine(baseDir,"MizubeSettings.exe"),Path.Combine(dir,file));
+        }
+        string prior=Path.Combine(oldDir,"Mizube.scr");
+        var old=new AutoLaunch(oldDir,oldDir,Path.Combine(oldDir,"Mizube.exe"));
+        var login=new AutoLaunch(oldDir,oldDir,Path.Combine(next,"Mizube.exe"));
+        int writes=0;
+        var state=new VersionSettings.Selection{Path=prior,Active="1",Seconds="900",Secure="1"};
+        Func<VersionSettings.Selection> read=()=>new VersionSettings.Selection{Path=state.Path,Active=state.Active,
+            Seconds=state.Seconds,Secure=state.Secure,Managed=state.Managed};
+        Action<string> write=delegate(string path){state.Path=path;writes++;};
+        var settings=new VersionSettings(next,login,read,write);
+        old.Set(true);
+        var queue=settings.PrepareRestart67(10,"a");
+        state.Seconds="240";Block(queue,"RC67 edit before scheduling");state.Seconds="900";
+        Check(old.UpToDate() && !File.Exists(settings.Pending67) && writes==0,"RC67 no partial schedule");
+        var changed=settings.PrepareRestart67(10,"a");
+        old.Set(false);Block(changed,"RC67 removed login stays removed");
+        Check(!File.Exists(login.Shortcut) && !File.Exists(settings.Pending67) && writes==0,
+            "RC67 failed staging rolls request back");
+        old.Set(true);
+        Action stage=delegate{settings.PrepareRestart67(10,"a")();};
+        stage();
+        Check(settings.Waiting67(10,"a") && login.UpToDate() && state.Path==prior && writes==0 &&
+            Directory.GetFiles(oldDir,"*.lnk").Length==1,"RC67 commit only existing .lnk, original saver unchanged");
+        Check(!settings.Resume67(10,"a") && writes==0 && settings.Waiting67(10,"a"),
+            "RC67 same boot never activates either new target");
+        Check(settings.Resume67(11,"b") && writes==0 && settings.Waiting67(10,"a"),
+            "RC67 wrong user cannot migrate");
+        Check(settings.Resume67(11,"a") && writes==1 && settings.Current() && !File.Exists(settings.Pending67) &&
+            state.Seconds=="900" && state.Secure=="1" && state.Active=="1",
+            "RC67 new boot migrates saver once, retains options");
+        Check(settings.Resume67(11,"a") && writes==1,"RC67 no further login writes");
+        state.Path=prior;
+        foreach(string change in new[]{"active","path","managed","secure","timeout","shortcut","old hash","new hash","pair"}){
+            stage();
+            if(change=="active")state.Active="0";
+            if(change=="path")state.Path="other.scr";
+            if(change=="managed")state.Managed=true;
+            if(change=="secure")state.Secure="0";
+            if(change=="timeout")state.Seconds="60";
+            if(change=="shortcut")old.Set(true);
+            if(change=="old hash")File.AppendAllText(prior,"change");
+            if(change=="new hash"){
+                File.AppendAllText(settings.Exe,"change");File.AppendAllText(settings.Saver,"change");
+            }
+            if(change=="pair")File.AppendAllText(settings.Saver,"different");
+            var edited=read();
+            if(change=="pair")Block(()=>settings.Resume67(11,"a"),"RC67 different program and saver");
+            else if(!settings.Resume67(11,"a"))throw new Exception("desktop suppressed after reboot");
+            Check(edited.Matches(read()) && writes==1 && !File.Exists(settings.Pending67),
+                "RC67 no pending reapply after "+change);
+            state.Path=prior;state.Managed=false;state.Active="1";state.Secure="1";state.Seconds="900";
+            foreach(string f in new[]{prior,settings.Exe,settings.Saver})
+                File.Copy(Path.Combine(baseDir,"MizubeSettings.exe"),f,true);
+        }
+        stage();
+        var conflict=new VersionSettings(next,login,read,delegate(string p){state.Path="user.scr";});
+        Block(()=>conflict.Resume67(11,"a"),"RC67 concurrent saver change");
+        Check(state.Path=="user.scr" && !File.Exists(settings.Pending67),"RC67 user choice wins");
+        state.Path=prior;stage();
+        var failure=new VersionSettings(next,login,read,delegate(string p){state.Path=p;if(p!=prior)throw new IOException("interrupted");});
+        Block(()=>failure.Resume67(11,"a"),"RC67 interrupted saver update");
+        Check(state.Path==prior && !File.Exists(settings.Pending67),"RC67 rollback restores only our write");
+        stage();settings.Prepare()();
+        Check(settings.Resume67(10,"a") && settings.Current() && !File.Exists(settings.Pending67),
+            "RC67 deliberate immediate update overrides pending");
+    }
     [STAThread] static int Main(string[] args){
         if(args.Length==1 && args[0]=="--check-attachment66")return 0;
         if(args.Length==2 && args[0]=="--pending65")return Pending65(args[1]);
@@ -180,6 +254,7 @@ internal static class SettingsCheck {
             Check(passed==1,"RC66 probe exactly once on a successful switch");
             sync.Prepare63(delegate{throw new Exception("unexpected config-only probe");})(null).GetAwaiter().GetResult();
             Check(sync.Current(),"RC66 config-only mode skips desktop inspection");
+            RestartChecks67(root,dir);
             return 0;
         }catch(Exception ex){Console.Error.WriteLine(ex);return 1;}
         finally{if(Directory.Exists(root))Directory.Delete(root,true);}

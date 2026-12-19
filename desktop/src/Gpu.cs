@@ -255,30 +255,45 @@ public sealed unsafe partial class Renderer : IDisposable {
                 }finally{System.Threading.Interlocked.Exchange(ref busy,0);}
             }
         }
+        bool usedDxgi67;
+        internal void ObserveVideo67(double end,bool ok,bool dxgi,long first,long second){
+            if(usedDxgi67!=dxgi){
+                // Do not compare a PDH baseline with a DXGI segment sample.
+                Observe(end,false,-1,-1);
+                trend.AddVideo59(end,-1);
+                usedDxgi67=dxgi;
+            }
+            Observe(end,ok,first,second);
+            trend.AddVideo59(end,ok?first+second:-1);
+        }
         void ReadVideo59(object ignored){
-            long dedicated=0,shared=0;
-            bool ok=false;
+            long first=0,second=0;
+            bool ok=false,dxgi=false;
             try{
                 int pid;
                 using(var process=System.Diagnostics.Process.GetCurrentProcess())pid=process.Id;
-                ok=GpuMemorySample.TryRead(pid,out dedicated,out shared);
+                ok=GpuMemorySample.TryRead(pid,out first,out second);
+                if(!ok)ok=dxgi=GpuMemorySample.Recent67(pid,out first,out second);
             }catch(Exception){ok=false;}
             finally{
                 double end=Now35();
                 try{
                     ok=ok && end-videoStart59<15;
-                    Observe(end,ok,dedicated,shared);
-                    trend.AddVideo59(end,ok?dedicated+shared:-1);
+                    ObserveVideo67(end,ok,dxgi,first,second);
                 }finally{System.Threading.Interlocked.Exchange(ref videoBusy59,0);}
             }
         }
     }
+    GpuMemorySample.Adapter67 adapter67;
     Budget36 watch36;
     internal bool Pressure36 {get{return watch36!=null && (watch36.Raised(Now35()) || watch36.trend.Level(Now35())>=1);}}
     internal bool Severe45 {get{return watch36!=null && watch36.trend.Level(Now35())>=2;}}
     internal void Monitor36(){
         if(Software || swap==Nil || Parked)return;
-        if(watch36==null)watch36=new Budget36();
+        if(watch36==null){
+            GpuMemorySample.Select67(adapter67);
+            watch36=new Budget36();
+        }
         watch36.Poll(Now35());
     }
     // The first DwmFlush is always needed. On divided cadence a slow draw
@@ -340,8 +355,10 @@ public sealed unsafe partial class Renderer : IDisposable {
         Guid id=new Guid("54ec77fa-1377-44e6-8c32-88fd5f44c84c"); // IDXGIDevice
         IP dxgi=Nil;
         try{
-            if(Marshal.QueryInterface(device,ref id,out dxgi)==0 && dxgi!=Nil)
+            if(Marshal.QueryInterface(device,ref id,out dxgi)==0 && dxgi!=Nil){
                 BackgroundGpu=Method<Priority>(dxgi,10)(dxgi,-2)==0;
+                adapter67=GpuMemorySample.Identify67(dxgi);
+            }
         }finally{Drop(ref dxgi);}
     }
     IP last;
@@ -485,6 +502,7 @@ public sealed unsafe partial class Renderer : IDisposable {
         Drop(ref constant);Drop(ref blend);Drop(ref raster);Drop(ref cloudWrap);Drop(ref sampler);Drop(ref ps);Drop(ref vs);
     }
     public void Dispose(){
+        GpuMemorySample.Forget67(adapter67);
         ReleaseScene();
         watch38.Dispose();
         Drop(ref rt);Drop(ref screen);Drop(ref swap);

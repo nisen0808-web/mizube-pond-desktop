@@ -118,11 +118,17 @@ static class SaverMemory57 {
             // The offscreen case includes the target and a readback buffer.
             Thread.Sleep(250);
             using(var proc=Process.GetCurrentProcess()){
+                if(attach)renderer.GetMethod("Monitor36",F).Invoke(gpu,null);
                 object[] values={proc.Id,0L,0L};
                 var read=assembly.GetType("GpuMemorySample",true).GetMethod("TryRead",F);
                 if((bool)read.Invoke(null,values))
                     Console.WriteLine((attach?"hidden":"offscreen")+" dedicatedMiB={0:F2} sharedMiB={1:F2}",(long)values[1]/1048576d,(long)values[2]/1048576d);
-                else Console.WriteLine("GPU memory counters unavailable");
+                else{
+                    var fallback=assembly.GetType("GpuMemorySample",true).GetMethod("Snapshot67",F);
+                    if(fallback!=null && (bool)fallback.Invoke(null,values))
+                        Console.WriteLine("DXGI process node0 localMiB={0:F2} nonLocalMiB={1:F2}",(long)values[1]/1048576d,(long)values[2]/1048576d);
+                    else Console.WriteLine("GPU memory counters unavailable");
+                }
             }
         }
     }

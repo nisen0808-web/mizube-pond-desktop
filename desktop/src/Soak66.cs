@@ -13,6 +13,9 @@ internal sealed class Soak66 {
     internal struct Sample {
         internal double elapsed,visible,sliver,throttled,noFrame,paused,saver,sleep,loading,unknown,longestGap;
         internal int gaps;
+        internal int segment,slowFrames,freezes;
+        internal double slowestMs,lastSlow,longestFreeze,lastFreeze;
+        internal bool cadenceEligible;
         internal long frames,stamp;
         internal bool stableVisible,outside;
         internal bool Ended {get{return elapsed>=Day;}}
@@ -25,6 +28,20 @@ internal sealed class Soak66 {
     double previous;
     int prior,previousFrames;
     Sample sample;
+    int pendingSlow;
+    double pendingMs,pendingAt,noFrameRun;
+    bool interrupted,rateEligible;
+    // Collate long frame intervals on the STA, confirming both ends against
+    // the next poll. Suspend, power, rate or mode changes discard the interval.
+    internal void LongFrame67(double now,double ms){
+        if(sample.Ended || !rateEligible || interrupted || prior!=Active ||
+           !(ms>=500 && ms<=3000 && now<=Deadline && now>=previous))return;
+        pendingSlow++;
+        pendingMs=Math.Max(ms,pendingMs);
+        pendingAt=now-start;
+    }
+    internal void ResetCadence67(){rateEligible=false;}
+    internal void Interrupt67(){interrupted=true;}
     internal Soak66(double now){start=previous=now;}
     static int Kind(string status){
         switch(status){
@@ -40,7 +57,7 @@ internal sealed class Soak66 {
     }
     // frames is the count within this CSV interval, capped by the caller
     // at Deadline even when the next poll lands a few milliseconds late.
-    internal void Observe(double now,string status,int frames){
+    internal void Observe(double now,string status,int frames,double fps=60){
         if(sample.Ended){sample.outside=true;return;}
         if(now<previous || double.IsNaN(now) || double.IsInfinity(now))return;
         double elapsed=Math.Min(Day,now-start),dt=elapsed-sample.elapsed;
@@ -48,6 +65,29 @@ internal sealed class Soak66 {
         bool gap=now-previous>(prior==Sleep?7.5:3);
         sample.outside=now-start>Day;
         sample.stableVisible=false;
+        bool active=kind==Active && prior==Active && !gap && !interrupted &&
+                    frames>=previousFrames && dt>0;
+        bool measure=active && rateEligible && fps>=5 && !sample.outside;
+        if(measure){
+            sample.cadenceEligible=true;
+            if(pendingSlow>0 && frames>previousFrames){
+                sample.slowFrames+=pendingSlow;
+                sample.slowestMs=Math.Max(sample.slowestMs,pendingMs);
+                sample.lastSlow=pendingAt;
+            }
+        }
+        if(measure && frames==previousFrames){
+            if(noFrameRun<2 && noFrameRun+dt>=2){
+                sample.freezes++;
+                sample.lastFreeze=Math.Max(0,sample.elapsed-noFrameRun);
+            }
+            noFrameRun+=dt;
+            sample.longestFreeze=Math.Max(sample.longestFreeze,noFrameRun);
+        }else noFrameRun=0;
+        // Even a very short break inside a CSV interval ends the previous
+        // resource baseline. A sample from after a reload is not comparable.
+        if(!active || frames==previousFrames)sample.segment++;
+        pendingSlow=0;pendingMs=pendingAt=0;interrupted=false;rateEligible=fps>=5;
         if(gap || kind!=prior || kind==Unknown || frames<previousFrames){
             sample.unknown+=dt;
             if(gap){
@@ -81,15 +121,44 @@ internal sealed class Soak66 {
     bool recordedEnd,savedEnd;
     int readings,gpuReadings,visibleReadings,missingBlocks,handlePeak;
     long peak=-1,gpuPeak=-1,firstVisible=-1,lastVisible=-1;
-    internal void Record(Sample point,long bytes,int handles,long dedicated,long shared){
+    int dxgiReadings;
+    long dxgiPeak=-1;
+    // Require a continuous run in the same mode, resolution and visibility.
+    // The first two minutes set high-water baselines. Confirm only after five
+    // minutes with at least three successive raised samples spanning a minute.
+    // These are observations of retained growth, never a leak diagnosis.
+    struct Rise {
+        long baseline;
+        double since;
+        int raised;
+        internal int episodes;
+        internal double lastAt;
+        internal void Reset(){baseline=-1;raised=0;}
+        internal void Add(long value,long threshold,double now,double age){
+            if(age<=120)baseline=Math.Max(baseline,value);
+            if(baseline<0 || value-baseline<threshold){raised=0;return;}
+            if(raised==0)since=now;
+            if(raised<3)raised++;
+            if(raised==3 && now-since>=60 && age>=300){
+                raised=4;episodes++;lastAt=now;
+            }
+        }
+    }
+    Rise memory,objects;
+    int segment=-1;
+    double runStart;
+    bool tracked;
+    internal void Record(Sample point,long bytes,int handles,long dedicated,long shared,
+                         long local=-1,long nonLocal=-1){
         if(recordedEnd || point.elapsed<=last)return;
         recordedEnd=point.Ended;
         double age=(Stopwatch.GetTimestamp()-point.stamp)/(double)Stopwatch.Frequency;
         if(point.outside || age>15 || bytes<0 || handles<0){
+            segment=-1;
             if(point.Ended && point.elapsed-last>45)missingBlocks++;
             return;
         }
-        if(point.elapsed-last>45)missingBlocks++;
+        if(point.elapsed-last>45){missingBlocks++;segment=-1;}
         if(readings==0)first=point.elapsed;
         last=point.elapsed;
         readings++;
@@ -97,8 +166,20 @@ internal sealed class Soak66 {
         if(dedicated>=0 && shared>=0 && shared<=long.MaxValue-dedicated){
             gpuReadings++;
             gpuPeak=Math.Max(gpuPeak,dedicated+shared);
+        }else if(local>=0 && nonLocal>=0 && nonLocal<=long.MaxValue-local){
+            dxgiReadings++;
+            dxgiPeak=Math.Max(dxgiPeak,local+nonLocal);
         }
-        if(point.stableVisible){
+        if(!point.stableVisible)segment=-1;
+        else{
+            if(segment!=point.segment){
+                segment=point.segment;runStart=point.elapsed;
+                memory.Reset();objects.Reset();
+            }
+            double ageSeconds=point.elapsed-runStart;
+            if(ageSeconds>=300)tracked=true;
+            memory.Add(bytes,128L*1048576,point.elapsed,ageSeconds);
+            objects.Add(handles,128,point.elapsed,ageSeconds);
             if(visibleReadings==0)firstVisible=bytes;
             lastVisible=bytes;visibleReadings++;
         }
@@ -134,7 +215,19 @@ internal sealed class Soak66 {
             ",\"privatePeakMiB\":"+MiB(peak)+
             ",\"handlesPeak\":"+(readings>0?Value(handlePeak):"null")+
             ",\"gpuAvailableSamples\":"+Value(gpuReadings)+
-            ",\"gpuCombinedPeakMiB\":"+MiB(gpuPeak)+"}";
+            ",\"gpuCombinedPeakMiB\":"+MiB(gpuPeak)+
+            ",\"dxgiFallbackSamples\":"+Value(dxgiReadings)+
+            ",\"dxgiCombinedPeakMiB\":"+MiB(dxgiPeak)+
+            ",\"visibleFrameGaps500ms\":"+(point.cadenceEligible?Value(point.slowFrames):"null")+
+            ",\"longestVisibleGapOverThresholdMs\":"+(point.slowFrames>0?Value(point.slowestMs):"null")+
+            ",\"lastGap500msAtSeconds\":"+(point.slowFrames>0?Value(point.lastSlow):"null")+
+            ",\"visibleNoFrameRuns2s\":"+(point.cadenceEligible?Value(point.freezes):"null")+
+            ",\"longestVisibleNoFrameSeconds\":"+(point.cadenceEligible?Value(point.longestFreeze):"null")+
+            ",\"lastNoFrameRunStartSeconds\":"+(point.freezes>0?Value(point.lastFreeze):"null")+
+            ",\"privateGrowthRuns128MiB\":"+(tracked?Value(memory.episodes):"null")+
+            ",\"lastPrivateGrowthSeconds\":"+(memory.episodes>0?Value(memory.lastAt):"null")+
+            ",\"handleGrowthRuns128\":"+(tracked?Value(objects.episodes):"null")+
+            ",\"lastHandleGrowthSeconds\":"+(objects.episodes>0?Value(objects.lastAt):"null")+"}";
     }
     internal void Save(string csv,Sample point){
         if(savedEnd || (!point.Ended && point.elapsed<nextSave))return;

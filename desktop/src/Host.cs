@@ -429,8 +429,14 @@ public static partial class Host
     }
 
     static string RateName(int v) { return v==0?"自动（跟随刷新率）":v+" 帧/秒"; }
-    internal static bool Defer54(bool fullyCovered,bool afterSaverWithPause,bool held){
-        return fullyCovered || (afterSaverWithPause && held);
+    internal static bool Defer54(bool fullyCovered,bool checkApplications,bool held){
+        return fullyCovered || (checkApplications && held);
+    }
+    internal static bool Protection67(int limit,bool timer,bool growth){
+        return limit>0 || timer || growth;
+    }
+    internal static bool CheckApps67(bool pause,bool afterSaver,bool started,bool hasRenderer){
+        return pause && (afterSaver || !started || !hasRenderer);
     }
     sealed class Runner : IDisposable {
         readonly Clock clock=new Clock();
@@ -583,7 +589,7 @@ public static partial class Host
             }
             string state=darkIdle27?"sleep":yielding?"saver":power!=null && power.Hidden?"sleep":waking?"loading":paused?"paused":
                          covered?"covered":windowPaused?"window":renderer==null || layer==null?"loading":
-                         renderer.Occluded?"occluded":mostlyCovered?"sliver":guard.Effective55(now)>0?"throttled":"visible";
+                         renderer.Occluded?"occluded":mostlyCovered?"sliver":Protection67(guard.Effective55(now),renderer.Cooling35,renderer.Severe45)?"throttled":"visible";
             string mode=renderer==null?"none":renderer.Parked?(RetainingWake?"retained":releaseAt>0?"interrupted":"parked"):renderer.Software?"warp":
                         renderer.BackgroundGpu?"hardware-low":"hardware";
             if(renderer!=null && !renderer.Parked){
@@ -621,17 +627,40 @@ public static partial class Host
         // D3D reference is released. Bound optional reloads on those systems.
         // Also check interrupted wakes. A parked renderer can survive many
         // complete decode attempts without reaching the next park deadline.
+        double guardPoll67;
+        bool recovering67;
+        int ReadHandles67(){
+            try{using(var p=Process.GetCurrentProcess())return p.HandleCount;}
+            catch(Win32Exception){return -1;}
+            catch(InvalidOperationException){return -1;}
+            catch(UnauthorizedAccessException){return -1;}
+        }
+        // Never move the original baseline upwards. Read errors get a short
+        // retry. Actual growth gets a longer cooldown and a lower exit threshold.
+        bool ObserveHandles67(double now,int current){
+            if(keepWarm && now<guardPoll67)return false;
+            if(current>0 && firstParkHandles==0)firstParkHandles=current;
+            long delta=(long)current-firstParkHandles;
+            if(current<=0 || delta>=720 || (keepWarm && delta>360)){
+                keepWarm=true;recovering67=false;
+                guardPoll67=now+(current<=0?30:120);
+                return false;
+            }
+            if(keepWarm && !recovering67){
+                recovering67=true;guardPoll67=now+15;
+                return false;
+            }
+            keepWarm=false;recovering67=false;guardPoll67=0;
+            return true;
+        }
         bool CanPark(){
-            try{
-                int current;
-                using(var p=Process.GetCurrentProcess())current=p.HandleCount;
-                if(firstParkHandles==0)firstParkHandles=current;
-                // Reuse texture objects on the first wake, before per-texture handles accumulate.
-                replacement.PreferTiles=true;
-                if(current-firstParkHandles>=720)keepWarm=true;
-            }catch(Win32Exception){keepWarm=true;}
-            catch(InvalidOperationException){keepWarm=true;}
-            return !keepWarm;
+            replacement.PreferTiles=true;
+            return ObserveHandles67(clock.Now,ReadHandles67());
+        }
+        void RecheckGuard67(double now){
+            if(!keepWarm || now<guardPoll67 || waking || renderer==null || layer==null)return;
+            if(ObserveHandles67(now,ReadHandles67()) && renderer.Parked &&
+               (renderer.PoolLoading || replacement.Pending))PauseReload();
         }
         bool RetainingWake {
             get{return keepWarm && !waking && renderer!=null && renderer.Parked &&
@@ -879,7 +908,7 @@ public static partial class Host
             DropStill54();
             still54=new Surface(desk,bounds);
             try{
-                art54=new Thumbnail(still54.Handle,bounds.Width,bounds.Height);
+                art54=new Thumbnail(still54.Handle,bounds.Width,bounds.Height,true);
                 still54.Place(bounds,true);
             }catch{DropStill54();throw;}
         }
@@ -968,10 +997,10 @@ public static partial class Host
             }
             var s=Display(preferred);
             if(s==null) throw new InvalidOperationException("找不到显示器。");
-            // After saver exit wait for the same clear interval as normal playback.
+            // At sign-in and after the saver, do not allocate the scene just to hold a still.
             if((renderer==null || renderer.Parked) && desk!=null && desk.Ready){
                 bool any;
-                bool partial=afterSaver54 && pauseOnWindow;
+                bool partial=CheckApps67(pauseOnWindow,afterSaver54,started,renderer!=null);
                 bool all=ScanWindows(desk.iconRoot,s.WorkingArea,partial,false,out mostlyCovered,out any);
                 double checkedAt=clock.Now;
                 if(partial)windowPaused=HoldForWindows(checkedAt,any || all,menu!=null && menu.Visible);
@@ -981,7 +1010,13 @@ public static partial class Host
                         DropStill54();
                         if(ready57!=null && !notified57)HiddenSurface66(desk,s.Bounds);
                     }else Still54(desk,s.Bounds);
+                    // Only prime a retained device during the final clear interval.
+                    if(renderer!=null){
+                        if(waking)PauseReload();
+                        Prime67(checkedAt,s.Bounds,afterSaver54 && !all && !any);
+                    }
                     Ready57();
+                    if(!started)ConfigureFirstRun();
                     covered=true;
                     retry=PollDeadline32(checkedAt,checkedAt+WindowEvents43.Interval(pauseOnWindow,events43.Ready),
                                          resumeAfter,partial && windowPaused);
@@ -1034,6 +1069,7 @@ public static partial class Host
         void Hold(double now,double wait){
             if(!preview && layer!=null && renderer!=null){
                 if(waking)PauseReload();
+                RecheckGuard67(now);
                 if(!renderer.Parked && !keepWarm){
                     if(parkAt==0){
                         double delay=ParkAfter(now);
@@ -1175,11 +1211,14 @@ public static partial class Host
         }
         void PrepareWindowResume(double now){
             if(renderer==null || layer==null)return;
-            if(windowPaused && !covered && resumeAfter>now && !needsStill &&
+            Prime67(now,layer.bounds,!covered && !needsStill);
+        }
+        void Prime67(double now,Rectangle bounds,bool clear){
+            if(windowPaused && clear && resumeAfter>now &&
                !paused && !preview && !waking && !keepWarm && releaseAt==0 &&
                (power==null || (!power.Hidden && power.Limit==0 && !renderer.Occluded)) &&
-               now>=primeAfter && renderer.Parked && renderer.Pooled && renderer.MatchesSettings &&
-               !renderer.NeedsFullChains(layer.bounds.Width,layer.bounds.Height)){
+               now>=primeAfter && renderer.Parked && renderer.Pooled && !renderer.Pressure36 && renderer.MatchesSettings &&
+               !renderer.NeedsFullChains(bounds.Width,bounds.Height)){
                 if(!renderer.WindowDecodePending)renderer.PrimeWindowDecode();
             }else if(renderer.WindowDecodePending){
                 renderer.CancelWindowDecode();
@@ -1562,6 +1601,7 @@ public static partial class Host
             if(mode=="--probe"){Desk.Probe();return 0;}
             if(mode=="--host-test")return HostTest();
             bool login=mode==AutoLaunch.Argument;
+            if(login && !Restart67.AllowLogin())return 0;
             if(mode!="--preview"&&mode!="--desktop"&&mode!="--apply"&&!login)return 2;
             Application.EnableVisualStyles();
             Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);

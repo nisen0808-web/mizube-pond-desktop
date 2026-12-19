@@ -229,8 +229,8 @@ static class SaverHandoff24 {
             Check(args.Length>=1 && args.Length<=2 && rounds>=1 && rounds<=64,"Expected binary [1..64 cycles]");
             app=Assembly.LoadFrom(Path.GetFullPath(args[0]));
             string version=FileVersionInfo.GetVersionInfo(app.Location).ProductVersion;
-            modern=version=="3.1.0-rc.66";
-            Check(modern || version=="3.1.0-rc.23","Expected RC23 or RC66");
+            modern=version=="3.1.0-rc.67";
+            Check(modern || version=="3.1.0-rc.23","Expected RC23 or RC67");
             Console.WriteLine("version="+version+" hidden=7680x2160");
             draw=app.GetType("Renderer",true).GetMethod("Draw",new Type[]{typeof(double),typeof(double),typeof(bool)});
             memory=app.GetType("GpuMemorySample",true).GetMethod("TryRead",F);

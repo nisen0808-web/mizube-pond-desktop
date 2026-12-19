@@ -42,6 +42,10 @@ public sealed unsafe partial class Renderer {
         long reserved;
         readonly List<Slot> pending=new List<Slot>();
         Task draining;
+        // Each queue has its own flag. A new refill cannot revive abandoned
+        // work, even if the thread pool starts a retired task late.
+        sealed class DecodeRun67 {internal volatile bool stopped;}
+        DecodeRun67 run67;
         Remap map;
         Barrier barrier;
         internal bool Restoring {get{return storage!=Nil || active.Count!=0;}}
@@ -195,13 +199,14 @@ public sealed unsafe partial class Renderer {
         }
         // Workers only use snapshots. Cancellation may dispose the scene
         // and clear its image dictionary while a decode is still running.
-        static Decoded Decode(string file,string cells,int skip){
+        static Decoded Decode(string file,string cells,int skip,DecodeRun67 run){
+            if(run.stopped)throw new OperationCanceledException();
             var d=new Decoded();
             try{
                 // PlanTiles only sets skip after validating native tile layout.
                 // Keep full-size reservations so GDI+ retry always fits.
                 d.ReadImage(Assembly.GetExecutingAssembly(),file,false,skip==0?0:HiddenRows);
-                if(cells!=null)CheckUniform(cells,skip,d.data,d.originY);
+                if(cells!=null && !run.stopped)CheckUniform(cells,skip,d.data,d.originY);
                 return d;
             }
             catch{d.Dispose();throw;}
@@ -217,6 +222,7 @@ public sealed unsafe partial class Renderer {
             return true;
         }
         void Cancel(){
+            if(run67!=null){run67.stopped=true;run67=null;}
             Primed=false;
             ReadyToMap=false;
             if(active.Count==0)return;
@@ -240,7 +246,8 @@ public sealed unsafe partial class Renderer {
                 pending.RemoveAt(at);
                 string name=slot.file,cells=slot.image.cells;
                 int skip=slot.image.skip;
-                slot.task=Task.Run(()=>Decode(name,cells,skip));
+                var run=run67??(run67=new DecodeRun67());
+                slot.task=Task.Run(()=>Decode(name,cells,skip,run));
                 active.Add(slot);
                 reserved+=slot.bytes;
             }

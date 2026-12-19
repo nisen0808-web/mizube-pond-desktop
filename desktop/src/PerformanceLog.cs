@@ -12,7 +12,7 @@ internal sealed class PerformanceLog {
     const string Header="utc,pid,seconds,state,mode,width,height,capFPS,submittedFPS,p95ms,maxms,processCPU,systemCPU,privateMiB,workingMiB,peakWorkingMiB,handles,threads,availableMiB,commitFreeMiB,gpuDedicatedMiB,gpuSharedMiB";
     readonly string path;
     readonly int[] buckets=new int[1001];
-    double start,last,max;
+    double start,last,max,priorPoll;
     int count,gaps,framesInDay;
     bool mixed;
     string state,lastMode;
@@ -36,7 +36,7 @@ internal sealed class PerformanceLog {
     [DllImport("kernel32.dll")] static extern bool GetSystemTimes(out long idle,out long kernel,out long user);
     internal PerformanceLog(string file,double now){path=file;start=now;}
 
-    internal void Break(){last=0;}
+    internal void Break(){last=0;if(soak!=null)soak.Interrupt67();}
     internal void Frame(double now){
         count++;
         if(soak!=null && now<=soak.Deadline)framesInDay++;
@@ -44,6 +44,7 @@ internal sealed class PerformanceLog {
             double ms=(now-last)*1000;
             buckets[(int)Math.Min(1000,Math.Ceiling(ms*4))]++;
             max=Math.Max(max,ms);gaps++;
+            if(ms>=500 && soak!=null)soak.LongFrame67(now,ms);
         }
         last=now;
     }
@@ -61,10 +62,17 @@ internal sealed class PerformanceLog {
     internal void Poll(double now,string status,string mode,int w,int h,double fps){
         if(Failed || Done66)return;
         if(soak==null)soak=new Soak66(now);
-        soak.Observe(now,status,framesInDay);
         double rate=Math.Round(fps,2);
-        if(state!=null && (state!=status || lastMode!=mode || w!=lastWidth ||
-                            h!=lastHeight || lastRate!=rate)){mixed=true;Break();}
+        if(state!=null){
+            bool changed=state!=status || lastMode!=mode || w!=lastWidth || h!=lastHeight;
+            if(changed || lastRate!=rate)mixed=true;
+            if(changed || now-priorPoll>3)Break();
+            // Ordinary adaptive rate changes affect frame timing, but keep the
+            // same scene and its memory. Do not restart its growth baseline.
+            else if(lastRate!=rate){last=0;soak.ResetCadence67();}
+        }
+        priorPoll=now;
+        soak.Observe(now,status,framesInDay,fps);
         state=status;lastMode=mode;lastWidth=w;lastHeight=h;lastRate=rate;
         double duration=now-start;
         if(duration<30)return;
@@ -118,9 +126,12 @@ internal sealed class PerformanceLog {
             }
             long dedicated,shared;
             bool gpu=GpuMemorySample.ForLog59(p.Id,out dedicated,out shared);
+            // Never label DXGI local/non-local usage as PDH dedicated/shared.
+            long local=-1,nonLocal=-1;
+            if(!gpu && !GpuMemorySample.Snapshot67(p.Id,out local,out nonLocal))local=nonLocal=-1;
             long bytes66=p.PrivateMemorySize64;
             int handles66=p.HandleCount;
-            soak.Record(snapshot,bytes66,handles66,gpu?dedicated:-1,gpu?shared:-1);
+            soak.Record(snapshot,bytes66,handles66,gpu?dedicated:-1,gpu?shared:-1,local,nonLocal);
             row=String.Join(",",DateTime.UtcNow.ToString("o",CultureInfo.InvariantCulture),
                 p.Id.ToString(),frames,cpuText,system,MiB(bytes66),MiB(p.WorkingSet64),
                 MiB(p.PeakWorkingSet64),handles66.ToString(),p.Threads.Count.ToString(),free,commitFree,

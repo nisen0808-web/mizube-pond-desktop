@@ -57,7 +57,8 @@ public static partial class Host {
         using(Stream s=typeof(Host).Assembly.GetManifestResourceStream("SaverPreview.png"))
         using(Bitmap original=new Bitmap(s))return new Bitmap(original);
     }
-    static void PaintPoster(Graphics g,Rectangle box,Bitmap image){
+    static void PaintPoster(Graphics g,Rectangle box,Bitmap image,bool native=false){
+        if(native && Poster67.Paint(g,box))return;
         g.Clear(Color.Black);
         double scale=Math.Min(box.Width/(double)image.Width,box.Height/(double)image.Height);
         int w=(int)Math.Round(image.Width*scale),h=(int)Math.Round(image.Height*scale);
@@ -73,7 +74,9 @@ public static partial class Host {
     sealed class Thumbnail : NativeWindow,IDisposable {
         readonly Bitmap art;
         public bool done;
-        internal Thumbnail(IntPtr parent,int w,int h){
+        readonly bool native;
+        internal Thumbnail(IntPtr parent,int w,int h,bool native=false){
+            this.native=native;
             art=Poster();
             try{
                 CreateHandle(new CreateParams{Parent=parent,Style=Child|Disabled|0x10000000,
@@ -93,7 +96,7 @@ public static partial class Host {
                 try{
                     RC r;
                     if(dc!=Z && GetClientRect(m.HWnd,out r))
-                        using(var g=Graphics.FromHdc(dc))PaintPoster(g,new Rectangle(0,0,r.r,r.b),art);
+                        using(var g=Graphics.FromHdc(dc))PaintPoster(g,new Rectangle(0,0,r.r,r.b),art,native);
                 }finally{EndPaint(m.HWnd,ref ps);}
                 return;
             }

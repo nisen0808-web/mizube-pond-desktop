@@ -5,50 +5,11 @@ using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Security.Principal;
-using System.Security.Cryptography;
-using System.Runtime.InteropServices;
 using System.Windows.Forms;
-using Microsoft.Win32;
 
 // A portable, foreground-only settings window. The desktop, the .scr process,
 // and the login code never invoke it. Update existing Mizube selections only.
-internal sealed class VersionSettings {
-    internal sealed class Selection {
-        internal string Path,Active,Seconds,Secure;
-        internal bool Managed;
-        internal bool SameOptions(Selection s) {
-            return s!=null && Active==s.Active && Seconds==s.Seconds && Secure==s.Secure && Managed==s.Managed;
-        }
-        internal bool Matches(Selection s){return SameOptions(s) && Path==s.Path;}
-    }
-    internal readonly string Exe,Saver;
-    internal readonly AutoLaunch Login;
-    readonly Func<Selection> read;
-    readonly Action<string> write;
-    internal VersionSettings(string folder,AutoLaunch login,Func<Selection> get,Action<string> put) {
-        Exe=Path.Combine(folder,"Mizube.exe");Saver=Path.Combine(folder,"Mizube.scr");
-        Login=login;read=get;write=put;
-    }
-    static void Require(bool ok,string message){if(!ok)throw new IOException(message);}
-    static bool Same(string a,string b){return String.Equals(a,b,StringComparison.OrdinalIgnoreCase);}
-    static string Product(string path){
-        Require(!String.IsNullOrEmpty(path) && path.Length>3 && path[1]==':' && path[2]=='\\' &&
-                new DriveInfo(path.Substring(0,3)).DriveType==DriveType.Fixed &&
-                File.Exists(path) && (File.GetAttributes(path)&FileAttributes.ReparsePoint)==0,
-                "请确认文件在本机固定目录中，且不是链接。");
-        FileVersionInfo f=FileVersionInfo.GetVersionInfo(path);
-        Require(f.ProductName=="Mizube Desktop" && !String.IsNullOrEmpty(f.ProductVersion),
-                "无法确认文件属于 Mizube。");
-        return f.ProductVersion;
-    }
-    internal static bool CanUpgrade(string from){
-        if(String.IsNullOrEmpty(from))return false;
-        Version old=AutoLaunch.ReleaseOrder(from),current=AutoLaunch.ReleaseOrder(AutoLaunch.Release);
-        return old!=null && current!=null && old<=current;
-    }
-    static string Digest(FileStream file){
-        using(var sha=SHA256.Create())return Convert.ToBase64String(sha.ComputeHash(file));
-    }
+internal sealed partial class VersionSettings {
     internal bool Current(){return Login.UpToDate() && Same(read().Path,Saver);}
     internal string Report(){
         Selection s=read();
@@ -66,13 +27,7 @@ internal sealed class VersionSettings {
     // asynchronous desktop switch. All shell link work stays on the STA.
     internal Func<Func<Task<string>>,Task<string>> Prepare63(Func<Task> preflight=null){
         Selection before=read();
-        Require(!before.Managed,"屏保由系统策略管理，已保留原设置。");
-        Require(before.Active=="1" && Same(Path.GetFileName(before.Path),"Mizube.scr"),
-                "仅更新已启用的 Mizube 屏保。请先在 Windows 选择本程序。");
-        Require(CanUpgrade(Product(before.Path)),"屏保版本较新或无法识别，已保留原设置。");
-        AutoLaunch.Update63 link=Login.PrepareUpdate();
-        Require(Same(link.NewTarget,Path.GetFullPath(Exe)),"目标程序与屏保必须放在同一个版本目录。");
-        Require(CanUpgrade(Product(link.OldTarget)),"原自启目标的版本较新或无法识别，已保留原设置。");
+        AutoLaunch.Update63 link=Review67(before);
         bool consumed=false;
         return async switchDesktop=>{
             Require(!consumed,"版本选择已失效，请重新核对。");
@@ -124,28 +79,6 @@ internal sealed class VersionSettings {
 }
 
 internal static class SettingsApp {
-    const string Desktop=@"Control Panel\Desktop",Key="SCRNSAVE.EXE";
-    static VersionSettings.Selection Read(){
-        using(var d=Registry.CurrentUser.OpenSubKey(Desktop))
-        using(var policy=Registry.CurrentUser.OpenSubKey(@"Software\Policies\Microsoft\Windows\Control Panel\Desktop")){
-            return new VersionSettings.Selection{
-                Path=d.GetValue(Key,null,RegistryValueOptions.DoNotExpandEnvironmentNames) as string,
-                Active=d.GetValue("ScreenSaveActive") as string,Seconds=d.GetValue("ScreenSaveTimeOut") as string,
-                Secure=d.GetValue("ScreenSaverIsSecure") as string,
-                Managed=policy!=null && (policy.GetValue(Key)!=null || policy.GetValue("ScreenSaveActive")!=null)
-            };
-        }
-    }
-    [DllImport("user32.dll",CharSet=CharSet.Unicode)]
-    static extern IntPtr SendMessageTimeout(IntPtr h,uint msg,IntPtr w,string data,uint flags,uint ms,out IntPtr result);
-    static void Choose(string path){
-        using(var key=Registry.CurrentUser.OpenSubKey(Desktop,true)){
-            if(key.GetValueKind(Key)!=RegistryValueKind.String)throw new IOException("无法识别现有屏保路径类型。");
-            key.SetValue(Key,path,RegistryValueKind.String);
-        }
-        IntPtr result;
-        SendMessageTimeout(new IntPtr(0xffff),0x1a,IntPtr.Zero,Desktop,2,100,out result);
-    }
     static string Session66(){
         using(var identity=WindowsIdentity.GetCurrent())
             return @"Local\Mizube.FourTrains."+identity.User.Value;
@@ -250,9 +183,9 @@ internal static class SettingsApp {
             var dir=AppDomain.CurrentDomain.BaseDirectory;
             var login=new AutoLaunch(Environment.GetFolderPath(Environment.SpecialFolder.Startup),
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),Path.Combine(dir,"Mizube.exe"));
-            var settings=new VersionSettings(dir,login,Read,Choose);
+            var settings=new VersionSettings(dir,login,Restart67.Read,Restart67.Choose);
             using(var window=new Form{Text="水边的电车  ·  版本设置",StartPosition=FormStartPosition.CenterScreen,
-                    ClientSize=new Size(730,428),MaximizeBox=false,FormBorderStyle=FormBorderStyle.FixedDialog,
+                    ClientSize=new Size(730,494),MaximizeBox=false,FormBorderStyle=FormBorderStyle.FixedDialog,
                     AutoScaleMode=AutoScaleMode.Dpi,BackColor=Color.White,Font=new Font("Microsoft YaHei UI",10)}){
                 var title=new Label{Text="登录自启与屏幕保护    "+AutoLaunch.Release,AutoSize=true,
                     Font=new Font(window.Font.FontFamily,14,FontStyle.Bold),Location=new Point(22,16)};
@@ -262,12 +195,15 @@ internal static class SettingsApp {
                 var run=new Button{Text="更新并运行新版桌面",Bounds=new Rectangle(25,370,215,38)};
                 var record=new CheckBox{Text="记录 24 小时",Bounds=new Rectangle(248,370,135,38),Checked=false};
                 var apply=new Button{Text="同时更新自启和屏保",Bounds=new Rectangle(386,370,195,38)};
+                var restart=new Button{Text="重启后应用",Bounds=new Rectangle(25,428,215,40)};
+                var hint=new Label{Text="先更新登录项，重启并登录后再更新屏保。\r\n当前桌面和屏保继续使用原版，不会自动重启。",Bounds=new Rectangle(252,425,446,62)};
                 var close=new Button{Text="关闭",Bounds=new Rectangle(593,370,110,38),DialogResult=DialogResult.Cancel};
-                window.Controls.AddRange(new Control[]{title,info,notice,run,record,apply,close});
+                window.Controls.AddRange(new Control[]{title,info,notice,run,record,apply,restart,hint,close});
                 window.CancelButton=close;window.ActiveControl=close;
                 Func<Func<Task<string>>,Task<string>> update=null;
+                Action queue=null;
                 Action refresh=delegate{
-                    run.Enabled=apply.Enabled=false;info.Text=settings.Report();
+                    run.Enabled=apply.Enabled=restart.Enabled=false;info.Text=settings.Report();
                     try{
                         update=settings.Prepare63(delegate{
                             notice.Text="正在检查能否创建桌面图层，尚未切换…";
@@ -275,8 +211,19 @@ internal static class SettingsApp {
                         });
                         if(info.Text!=settings.Report())throw new IOException("设置已变化，请关闭后重新核对。");
                         run.Enabled=true;apply.Enabled=!settings.Current();
-                        notice.Text=apply.Enabled?"左侧按钮更新并运行。勾选后仅本次在本机记录性能。右侧只更新登录和屏保，保留等待时间和恢复登录选项。":
+                        notice.Text=apply.Enabled?"勾选记录仅适用于立即运行。只更新自启和屏保会立即更换屏保路径。":
                             "登录和屏保已指向本版。可点左侧按钮重新运行，勾选后仅本次在本机记录性能。";
+                        if(apply.Enabled && !String.Equals(Restart67.Read().Path,settings.Saver,StringComparison.OrdinalIgnoreCase)){
+                            try{
+                                int boot=Restart67.BootId();
+                                if(settings.Waiting67(boot,Restart67.User()))
+                                    notice.Text="已安排重启后应用。当前桌面和屏保保持不变。";
+                                else{
+                                    queue=settings.PrepareRestart67(boot,Restart67.User());
+                                    restart.Enabled=true;
+                                }
+                            }catch(Exception ex){notice.Text="无法安排重启后应用。"+ex.Message;}
+                        }
                     }catch(Exception ex){notice.Text=ex.Message;}
                 };
                 bool changing=false;
@@ -286,7 +233,7 @@ internal static class SettingsApp {
                 run.Click+=async delegate{
                     if(changing)return;
                     changing=true;
-                    run.Enabled=apply.Enabled=close.Enabled=record.Enabled=false;
+                    run.Enabled=apply.Enabled=close.Enabled=record.Enabled=restart.Enabled=false;
                     try{
                         string result=await update(delegate{
                             notice.Text="已核对自启与屏保，正在切换动态桌面…";
@@ -302,7 +249,7 @@ internal static class SettingsApp {
                 apply.Click+=async delegate{
                     if(changing)return;
                     changing=true;
-                    run.Enabled=apply.Enabled=close.Enabled=record.Enabled=false;
+                    run.Enabled=apply.Enabled=close.Enabled=record.Enabled=restart.Enabled=false;
                     try{
                         await update(null);
                         refresh();
@@ -310,6 +257,20 @@ internal static class SettingsApp {
                     }catch(Exception ex){
                         try{refresh();}catch{apply.Enabled=false;}
                         notice.Text="未完成更新。"+ex.Message;
+                    }finally{changing=false;close.Enabled=record.Enabled=true;}
+                };
+                restart.Click+=delegate{
+                    if(changing || queue==null)return;
+                    changing=true;
+                    run.Enabled=apply.Enabled=close.Enabled=record.Enabled=restart.Enabled=false;
+                    try{
+                        if(info.Text!=settings.Report())throw new IOException("设置已变化，请重新核对。");
+                        queue();
+                        refresh();
+                        notice.Text="已安排重启后应用 "+AutoLaunch.Release+"。当前桌面和屏保保持不变。";
+                    }catch(Exception ex){
+                        try{refresh();}catch{restart.Enabled=false;}
+                        notice.Text="未完成安排。"+ex.Message;
                     }finally{changing=false;close.Enabled=record.Enabled=true;}
                 };
                 refresh();Application.Run(window);

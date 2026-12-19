@@ -22,7 +22,7 @@ public static partial class Host {
         protected override void OnPaintBackground(PaintEventArgs e){}
         protected override void OnPaint(PaintEventArgs e){
             if(art==null)e.Graphics.Clear(Color.Black);
-            else if(!playing)PaintPoster(e.Graphics,ClientRectangle,art);
+            else if(!playing)PaintPoster(e.Graphics,ClientRectangle,art,true);
         }
         protected override void WndProc(ref Message m){
             // Activation can pump messages before Application.Run installs its filter.

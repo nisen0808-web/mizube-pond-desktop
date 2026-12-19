@@ -109,20 +109,34 @@ public sealed unsafe partial class Renderer {
         // WIC object crosses from the decoder to the rendering thread.
         IP transfer;
         public int originY;
+        // Compact WIC's private, top-down PBGRA plane in place. Every
+        // destination starts at or before its source and CopyCells walks
+        // rows and pixels forward. A stale gutter can be discovered after
+        // earlier rows were moved: discard that plane and re-read the asset.
+        bool Compact67(CellCrop crop){
+            if(data.Width!=crop.W*crop.Cols || data.Height!=crop.H*crop.Rows ||
+               data.Stride!=data.Width*4 || data.PixelFormat!=PixelFormat.Format32bppPArgb)return false;
+            int w=crop.Width*crop.Cols,h=crop.Height*crop.Rows;
+            var compact=new BitmapData{Width=w,Height=h,Stride=4*w,Scan0=transfer,PixelFormat=data.PixelFormat};
+            if(!CopyCells(crop,data,compact))return false;
+            data=compact;plan=crop;
+            return true;
+        }
         public void ReadImage(Assembly a,string file,bool pack,int firstRow=0){
             originY=0; // GDI+ fallback always returns a full image.
             id=file.Substring(0,file.Length-4);
-            // Only these sheets need the full bitmap for per-cell alpha checks.
-            if(pack && plans.ContainsKey(id)){Read(a,file,true);return;}
+            CellCrop crop=null;
+            if(pack && plans.TryGetValue(id,out crop))firstRow=0;
             using(var source=a.GetManifestResourceStream(file)){
                 if(source==null)throw new InvalidDataException(file);
                 if(NativePng.TryRead(source as UnmanagedMemoryStream,out data,firstRow)){
                     originY=firstRow;
                     transfer=data.Scan0;
-                    return;
+                    if(crop==null || Compact67(crop))return;
+                    Dispose();
                 }
             }
-            Read(a,file,false);
+            Read(a,file,crop!=null);
         }
         public void Dispose(){
             if(transfer!=IP.Zero){
@@ -177,23 +191,46 @@ public sealed unsafe partial class Renderer {
         // Bound simultaneous decodes; only the owning thread touches D3D.
         int max=Math.Max(1,Math.Min(3,Environment.ProcessorCount));
         long[] sizes31=RawSizes31(assembly,names,cancelled);
-        int count31=1;
-        for(int start=0;start<names.Count;start+=count31){
-            if(cancelled!=null && cancelled())throw new OperationCanceledException();
-            count31=BatchCount31(sizes31,start,max);
-            var batch=new Decoded[count31];
-            try{
-                Parallel.For(0,batch.Length,delegate(int index){
-                    var d=batch[index]=new Decoded();
-                    d.ReadImage(assembly,names[start+index],efficient);
-                });
-                // Dispose immediately after D3D has copied this image. The
-                // outer finally owns only the unconsumed slots on failure.
-                for(int i=0;i<batch.Length;i++){
-                    if(cancelled!=null && cancelled())throw new OperationCanceledException();
-                    using(var d=batch[i]){batch[i]=null;Store32(d);}
+        LoadOrdinary67(assembly,names,sizes31,efficient,max,cancelled,Store32);
+    }
+    static Decoded DecodeOrdinary67(Assembly a,string file,bool pack){
+        var item=new Decoded();
+        try{item.ReadImage(a,file,pack);return item;}
+        catch{item.Dispose();throw;}
+    }
+    // Slide the same 80 MiB / three-image window by one after each
+    // upload. The decoder no longer waits for the entire prior batch
+    // to finish. Only the owning thread tests cancellation or calls D3D.
+    static void LoadOrdinary67(Assembly a,List<string> names,long[] sizes,bool pack,int max,
+                               Func<bool> cancelled,Action<Decoded> upload){
+        int next=0;
+        var jobs=new Task<Decoded>[max];
+        try{
+            for(int i=0;i<names.Count;i++){
+                if(cancelled!=null && cancelled())throw new OperationCanceledException();
+                int end=i+BatchCount31(sizes,i,max);
+                while(next<end){
+                    string file=names[next];
+                    jobs[next%max]=Task.Run(()=>DecodeOrdinary67(a,file,pack));
+                    ++next;
                 }
-            }finally{foreach(var d in batch)if(d!=null)d.Dispose();}
+                int slot=i%max;
+                using(var image=jobs[slot].GetAwaiter().GetResult()){
+                    jobs[slot]=null;
+                    if(cancelled!=null && cancelled())throw new OperationCanceledException();
+                    upload(image);
+                }
+            }
+        }finally{
+            // Fault and cancellation retain no worker-owned bitmaps. Observe
+            // secondary failures without hiding the original exception.
+            foreach(var job in jobs){
+                if(job==null)continue;
+                Decoded pending;
+                try{pending=job.GetAwaiter().GetResult();}
+                catch(Exception){continue;}
+                pending.Dispose();
+            }
         }
     }
     // The immediate context may stage an entire UpdateSubresource. Keep the
