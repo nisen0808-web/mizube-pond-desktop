@@ -1,0 +1,12 @@
+@echo off
+setlocal
+if "%~1"=="smoke" goto build
+if "%~1"=="8" goto build
+if "%~1"=="24" goto build
+echo Run in the built desktop source directory: Window37.cmd smoke ^| 8 ^| 24
+exit /b 2
+:build
+if not exist obj\UniformTiles.cs exit /b 2
+"%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe" @Build.rsp /define:PROBE37 /target:exe /main:Renderer /out:Window37.exe src\*.cs obj\UniformTiles.cs "%~dp0Window37.cs" || exit /b 1
+.\Window37.exe "%~1"
+exit /b %errorlevel%

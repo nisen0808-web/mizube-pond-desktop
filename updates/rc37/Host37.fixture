@@ -1,0 +1,3 @@
+                if(renderer.Bc7Textures>0)mode+="-bc7";
+                renderer.Pooled && now>=preferWarmUntil
+            limit=DesktopPower.EffectiveCap(limit,guard.Limit(now));

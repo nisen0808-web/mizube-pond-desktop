@@ -1,0 +1,91 @@
+name: RC37 compositor and resource recovery
+on:
+  push:
+    branches: ['dev/rc37-display-recovery']
+    paths:
+      - 'updates/rc37/**'
+      - '.github/workflows/rc37-display-recovery.yml'
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            updates/rc25
+            updates/rc26
+            updates/rc27
+            updates/rc28
+            updates/rc29
+            updates/rc30
+            updates/rc31
+            updates/rc32
+            updates/rc33
+            updates/rc34
+            updates/rc37
+            desktop
+      - name: Extract only the sources for the cumulative patch
+        shell: pwsh
+        run: |
+          python updates/rc37/bundle37.py patch
+          if ($LASTEXITCODE -ne 0) { throw 'Bundle failed' }
+          Copy-Item -LiteralPath patch -Destination isolated -Recurse
+      - name: Check RC37 archive edits, timing guards and version gate
+        working-directory: isolated/rc37
+        shell: cmd
+        run: python test_package37.py
+      - name: Check all cumulative edits and RC34 identity in an archive fixture
+        working-directory: isolated/rc34
+        shell: cmd
+        run: python test_package34.py
+      - name: Verify cumulative archive, parked handoff and 24 hour simulated traces
+        shell: cmd
+        run: call isolated\rc33\Verify.cmd
+      - name: Verify RC32 cumulative archive, lifecycle edits and SHA guard
+        shell: cmd
+        run: call isolated\rc32\Verify.cmd
+      - name: Verify RC31 cumulative archive and SHA guard
+        shell: cmd
+        run: call isolated\rc31\Verify.cmd
+      - name: Compare ordinary windows and verify complex regions against individual pixels
+        shell: cmd
+        run: call isolated\rc30\Verify.cmd
+      - name: Compare RC28 and RC29 window scans and battery queries
+        shell: cmd
+        run: call isolated\rc29\Verify.cmd
+      - name: Compare RC27 and RC28 on identical windows and measure allocations
+        shell: cmd
+        run: call isolated\rc28\Verify.cmd
+      - name: Retest the existing lease, power and wait logic
+        shell: cmd
+        run: call isolated\rc27\Verify.cmd
+      - name: Add previous wait gates to an isolated RC18 checkout
+        shell: cmd
+        working-directory: updates/rc27
+        run: node reference.cjs
+      - name: Apply the RC30 production edits to the isolated RC18 project
+        shell: pwsh
+        run: |
+          node -e "const fs=require('node:fs'),p=require('./patch/rc29/patch29.cjs'),s='desktop/src/DesktopPower.cs';fs.writeFileSync(s,p.power(fs.readFileSync(s,'utf8')));"
+          if ($LASTEXITCODE -ne 0) { throw 'Power patch failed' }
+          Copy-Item -LiteralPath patch/rc30/Coverage30.cs -Destination desktop/src/Coverage.cs -Force
+          if ((Get-FileHash desktop/src/Coverage.cs).Hash -ne (Get-FileHash patch/rc30/Coverage30.cs).Hash) { throw 'Source mismatch' }
+      - name: Integrate the reference project without changing its version
+        shell: cmd
+        working-directory: desktop
+        run: |
+          node ..\updates\rc31\reference.cjs || exit /b 1
+          node ..\updates\rc32\reference.cjs || exit /b 1
+          node ..\updates\rc33\reference.cjs || exit /b 1
+      - name: Rehearse Windows builds, WARP window, fault recovery and 52 image checks
+        shell: cmd
+        run: python updates\rc37\rehearse37.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: Mizube_RC37_Integration_Kit
+          path: patch/
+          if-no-files-found: error
