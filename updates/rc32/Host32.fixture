@@ -1,0 +1,2 @@
+        void SurveyWindows(double now,bool surveyed){
+            windowPaused=HoldForWindows(now,any,menuOpen);
