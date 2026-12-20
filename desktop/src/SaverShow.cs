@@ -183,7 +183,14 @@ public static partial class Host {
                 }
             }finally{
                 try{if(r!=null)r.Dispose();}
-                finally{lock(gate)work53.Finish();}
+                finally{
+                    lock(gate){
+                        work53.Finish();
+                        // Wake even after a cancellation. A new request may
+                        // have been waiting for the worker slot to be freed.
+                        if(!disposed && lease!=null)lease.Prepared68();
+                    }
+                }
             }
         }
         void ReleaseGraphics(bool close){
@@ -222,7 +229,14 @@ public static partial class Host {
                 bool still;
                 lock(gate){gpu=ready;ready=null;still=failed;failed=false;}
                 if(still && gpu==null){requested=false;retry40.Failed(now);}
-                if(gpu==null){clock.Rest(requested?.05:.5);return;}
+                if(gpu==null){
+                    // Keep the cursor/power survey deadline. Input messages,
+                    // desktop handoff and worker completion can all wake us.
+                    double wait=Math.Max(0,Math.Min(.5,poll-clock.Now));
+                    if(wait>0 && !lease.Wait68((uint)Math.Ceiling(wait*1000)))
+                        clock.Rest(Math.Min(wait,requested?.05:.5));
+                    return;
+                }
                 if(quit || disposed)return;
                 // Never expand a native-only layout synchronously in Attach.
                 if(preparedSize!=main.ClientSize){ReleaseGraphics(false);return;}

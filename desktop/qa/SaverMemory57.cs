@@ -73,6 +73,13 @@ static class SaverMemory57 {
             Require(gpu!=null && !(bool)Field(saver,"failed") && !Flag(gpu,"Software"),"Hardware preparation failed");
             Require(Flag(gpu,"MatchesSettings") && Flag(gpu,"UsesEfficientGraphics")==efficient &&
                 Flag(gpu,"RequestedBc7")==bc7,"Unexpected graphics settings");
+            var readPacked=renderer.GetProperty("PackedBc68Textures",F);
+            if(readPacked!=null && bc7){
+                int packed=(int)readPacked.GetValue(gpu,null);
+                Require(packed==(int)renderer.GetProperty("Bc7Textures",F).GetValue(gpu,null),
+                        "Unplanned runtime BC7 encoding");
+                Console.WriteLine("packed68="+packed);
+            }
             bool pooled=Flag(gpu,"Pooled");
             if(!native)Require(!pooled,"Unexpected tiled path");
             if(native && required)Require(pooled,"Native tiles required on this adapter");

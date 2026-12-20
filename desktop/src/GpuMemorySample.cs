@@ -89,6 +89,9 @@ internal static class GpuMemorySample {
         finally{if(adapter!=IntPtr.Zero)Marshal.Release(adapter);}
     }
     static Adapter67 target67;
+    // Compare identities, not just a boolean "adapter available". A replacement
+    // during a diagnostic query invalidates the interval, not the whole log.
+    internal static Adapter67 Selected68 {get{lock(gate39)return target67;}}
     static bool valid67;
     static long local67,nonLocal67;
     static double sampleTime67;

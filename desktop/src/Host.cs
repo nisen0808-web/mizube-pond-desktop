@@ -608,6 +608,7 @@ public static partial class Host
         }
         string target,preferred;
         double nextProbe,powerPoll;
+        CoveredPoll68 coveredPoll68;
         bool covered,mostlyCovered,started;
         bool pauseOnWindow=true,windowPaused,needsStill;
         const double ParkDelay=30, PoolParkDelay=12, ReuseWindow=120;
@@ -1064,7 +1065,7 @@ public static partial class Host
             if(releaseAt>0)deadline=Math.Min(deadline,releaseAt);
             if(parkAt>0 && !keepWarm && renderer!=null && !renderer.Parked)deadline=Math.Min(deadline,parkAt);
             if(power!=null)deadline=Math.Min(deadline,powerPoll);
-            return Remaining32(t,events43.Next(deadline),.8);
+            return Remaining32(t,events43.Next(deadline),layer==null?.8:coveredPoll68.Limit);
         }
         void Hold(double now,double wait){
             if(!preview && layer!=null && renderer!=null){
@@ -1339,6 +1340,16 @@ public static partial class Host
             // The first decoded image is ready. Check for a newly opened
             // window once more before allocating the full scene pool.
             SurveyWindows(now,surveyed || (power!=null && waking && renderer.CheckBeforeMap));
+            if(coveredPoll68.Active || (windowPaused && surveyed)){
+                // Park() has already honored the 12/30 s grace period. No
+                // extension at startup, during uploads or a gap between apps.
+                bool quiet=!preview && pauseOnWindow && windowPaused && suspended &&
+                    !paused && !needsStill && resumeAfter==0 && (menu==null || !menu.Visible) &&
+                    recording==null && Listening60 && events43.Ready && !power.Hidden && !power.Changed &&
+                    renderer.Parked && !waking && !keepWarm && releaseAt==0 &&
+                    !renderer.PoolLoading && !renderer.WindowDecodePending && !replacement.Pending;
+                coveredPoll68.Update(now,quiet,surveyed,surveyed26,ref poll,ref windowPoll,ref powerPoll);
+            }
             if(covered || (windowPaused && !needsStill)){
                 InterruptForWindow(now);
                 Suspend(true);

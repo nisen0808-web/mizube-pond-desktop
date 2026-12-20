@@ -75,8 +75,39 @@ public sealed unsafe partial class Renderer {
         Console.WriteLine("PASS RC67 frame stalls, sustained growth and separate DXGI fallback, excluded transitions and gaps");
     }
 
+    static void TestVideo68(){
+        const long MiB=1048576;
+        foreach(string mode in new[]{"dedicated","local","source","adapter","during","missing","break","spike","shared","pause"}){
+            var log=new Soak66(0);
+            log.Observe(0,"visible",0);
+            var device=new object();
+            Soak66.Sample snapshot=new Soak66.Sample();
+            for(int i=1;i<=24;i++){
+                for(int t=1;t<=30;t++){
+                    if(i==12 && t==1 && mode=="break")log.Interrupt67();
+                    log.Observe((i-1)*30+t,(mode=="pause" && i==12)?"window":"visible",t);
+                }
+                snapshot=log.Capture();
+                if(mode=="adapter" && i==12)device=new object();
+                bool dxgi=mode=="local" || (mode=="source" && i>=12);
+                long extra=(i>=12 && (mode!="spike" || i<=13))?128L*MiB:0;
+                long bytes=512L*MiB+(mode=="shared"?0:extra);
+                long nonLocal=mode=="shared"?extra:0;
+                bool gap=mode=="missing" && i==12;
+                log.Record(snapshot,MiB,8,dxgi||gap?-1:bytes,nonLocal,dxgi?bytes:-1,nonLocal,device,
+                           mode!="during" || i!=12);
+                if(i==10)Require37(log.Report(snapshot).Contains("\"videoGrowthRuns128MiB\":null"),"no short baseline");
+            }
+            var report=log.Report(snapshot);
+            bool positive=mode=="dedicated" || mode=="local";
+            Require37(report.Contains("\"videoGrowthRuns128MiB\":"+(positive?"1,":"0,")) &&
+                report.Contains("\"lastVideoGrowthSeconds\":"+(positive?"420,":"null,")),mode+" video growth");
+        }
+        Console.WriteLine("PASS RC68 sustained dedicated/local growth, 10 histories, no source, adapter or transition mixing");
+    }
     internal static void TestSoak66(){
         TestAnomalies67();
+        TestVideo68();
         const long MiB=1048576;
         var monitor=new Soak66(90);
         monitor.Observe(90,"visible",0);

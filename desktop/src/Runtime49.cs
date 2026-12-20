@@ -101,6 +101,32 @@ internal sealed class WindowEvents43 : IDisposable {
     }
 }
 
+// Only a full display, window and power survey may start a long wait.
+// Message wakes never slide the watchdog forward. Shorter deadlines such
+// as the clear-window confirmation must survive leaving this state.
+internal struct CoveredPoll68 {
+    internal bool Active {get;private set;}
+    internal double Limit {get{return Active?2.0:.8;}}
+    internal void Update(double now,bool quiet,bool surveyed,bool sampledPower,
+                         ref double display,ref double windows,ref double power){
+        if(!quiet){
+            if(Active){
+                display=Math.Min(display,now+.8);
+                windows=Math.Min(windows,now+.8);
+                power=Math.Min(power,now+.8);
+                Active=false;
+            }
+        }else if(surveyed){
+            // Power and display timers can have different phases after a
+            // message. Bring the display check forward rather than skipping
+            // that power sample. Only extend once all three are in sync.
+            Active=sampledPower;
+            if(Active)display=windows=power=now+Limit;
+            else display=windows=Math.Min(power,Math.Min(display,windows));
+        }
+    }
+}
+
 // Each metric has both a short accumulator and a fixed floor history.
 // A single allocation can supply at most a third of the required growth,
 // so even a large step followed by a little allocator jitter stays quiet.

@@ -145,11 +145,18 @@ internal sealed class Soak66 {
         }
     }
     Rise memory,objects;
+    // Compare dedicated with dedicated, or local with local. A missing
+    // sample, a new adapter or a different API starts a new baseline.
+    Rise video68;
+    int videoSource68;
+    object videoAdapter68;
+    double videoStart68;
+    bool videoTracked68;
     int segment=-1;
     double runStart;
     bool tracked;
     internal void Record(Sample point,long bytes,int handles,long dedicated,long shared,
-                         long local=-1,long nonLocal=-1){
+                         long local=-1,long nonLocal=-1,object adapter68=null,bool sameAdapter68=true){
         if(recordedEnd || point.elapsed<=last)return;
         recordedEnd=point.Ended;
         double age=(Stopwatch.GetTimestamp()-point.stamp)/(double)Stopwatch.Frequency;
@@ -163,15 +170,26 @@ internal sealed class Soak66 {
         last=point.elapsed;
         readings++;
         peak=Math.Max(peak,bytes);handlePeak=Math.Max(handlePeak,handles);
+        int source68=0;
         if(dedicated>=0 && shared>=0 && shared<=long.MaxValue-dedicated){
-            gpuReadings++;
+            gpuReadings++;source68=1;
             gpuPeak=Math.Max(gpuPeak,dedicated+shared);
         }else if(local>=0 && nonLocal>=0 && nonLocal<=long.MaxValue-local){
-            dxgiReadings++;
+            dxgiReadings++;source68=2;
             dxgiPeak=Math.Max(dxgiPeak,local+nonLocal);
         }
         if(!point.stableVisible)segment=-1;
         else{
+            if(!sameAdapter68)source68=0;
+            if(segment!=point.segment || source68!=videoSource68 || adapter68!=videoAdapter68){
+                video68.Reset();
+                videoSource68=source68;videoAdapter68=adapter68;videoStart68=point.elapsed;
+            }
+            if(source68!=0){
+                double age68=point.elapsed-videoStart68;
+                if(age68>=300)videoTracked68=true;
+                video68.Add(source68==1?dedicated:local,128L*1048576,point.elapsed,age68);
+            }
             if(segment!=point.segment){
                 segment=point.segment;runStart=point.elapsed;
                 memory.Reset();objects.Reset();
@@ -226,6 +244,8 @@ internal sealed class Soak66 {
             ",\"lastNoFrameRunStartSeconds\":"+(point.freezes>0?Value(point.lastFreeze):"null")+
             ",\"privateGrowthRuns128MiB\":"+(tracked?Value(memory.episodes):"null")+
             ",\"lastPrivateGrowthSeconds\":"+(memory.episodes>0?Value(memory.lastAt):"null")+
+            ",\"videoGrowthRuns128MiB\":"+(videoTracked68?Value(video68.episodes):"null")+
+            ",\"lastVideoGrowthSeconds\":"+(video68.episodes>0?Value(video68.lastAt):"null")+
             ",\"handleGrowthRuns128\":"+(tracked?Value(objects.episodes):"null")+
             ",\"lastHandleGrowthSeconds\":"+(objects.episodes>0?Value(objects.lastAt):"null")+"}";
     }

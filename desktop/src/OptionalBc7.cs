@@ -221,41 +221,60 @@ public sealed unsafe partial class Renderer {
             }
         }
     }
-    IP TryBc7(BitmapData data){
-        int width=data.Width,height=data.Height,w=width,h=height;
-        int levels=0,total=0;
-        long before=0;
+    static int Layout68(int w,int h,out int levels,out long before){
+        levels=0;before=0;
+        int total=0;
         for(;;){
             levels++;before+=4L*w*h;total+=((w+3)/4)*((h+3)/4)*16;
-            if(w==1&&h==1)break;
+            if(w==1&&h==1)return total;
             w=Math.Max(1,w/2);h=Math.Max(1,h/2);
         }
+    }
+    // The build helper and the original fallback share every encoder operation.
+    static byte[] EncodeChain68(BitmapData data){
+        int w=data.Width,h=data.Height,levels;
+        long before;
+        byte[] bytes=new byte[Layout68(w,h,out levels,out before)];
+        int capacity=(w/2)*(h/2);
+        fixed(byte* blocks=bytes)
+        fixed(uint* scratch=new uint[capacity*2]){
+            uint* src=(uint*)data.Scan0;
+            int stride=data.Stride/4;
+            byte* cursor=blocks;
+            for(int level=0;level<levels;level++){
+                int pitch=((w+3)/4)*16,span=((h+3)/4)*pitch;
+                EncodeLevel(src,stride,w,h,cursor,pitch);
+                if(level+1==levels)break;
+                uint* next=scratch+(level&1)*capacity;
+                NextMip(src,stride,w,h,next);
+                // NextMip writes the smaller plane tightly, without parent padding.
+                w=Math.Max(1,w/2);h=Math.Max(1,h/2);
+                src=next;stride=w;cursor+=span;
+            }
+        }
+        return bytes;
+    }
+    IP TryBc7(BitmapData data){return UploadChain68(data.Width,data.Height,EncodeChain68(data));}
+    IP UploadChain68(int width,int height,byte[] bytes){
+        int levels;
+        long before;
+        if(bytes.Length!=Layout68(width,height,out levels,out before))return Nil;
         Sub* slices=stackalloc Sub[levels];
-        // Two scratch levels are alternated, independent of total mip count.
-        int capacity=(width/2)*(height/2);
         IP image=Nil,view=Nil;
         try {
-            fixed(byte* blocks=new byte[total])
-            fixed(uint* scratch=new uint[capacity*2]){
-                uint* src=(uint*)data.Scan0;
-                int stride=data.Stride/4;
+            fixed(byte* blocks=bytes){
+                int w=width,h=height;
                 byte* cursor=blocks;
-                w=width;h=height;
                 for(int level=0;level<levels;level++){
                     int pitch=((w+3)/4)*16,span=((h+3)/4)*pitch;
                     slices[level]=new Sub{data=(IP)cursor,pitch=pitch,slice=span};
-                    EncodeLevel(src,stride,w,h,cursor,pitch);
-                    if(level+1==levels)break;
-                    uint* next=scratch+(level&1)*capacity;
-                    NextMip(src,stride,w,h,next);
-                    w=Math.Max(1,w/2);h=Math.Max(1,h/2);
-                    src=next;stride=w;cursor+=span;
+                    cursor+=span;w=Math.Max(1,w/2);h=Math.Max(1,h/2);
                 }
                 Tex desc=new Tex{w=width,h=height,levels=levels,array=1,fmt=Bc7Format,samples=1,usage=1,bind=8};
                 if(Method<Create>(device,5)(device,&desc,slices,out image)<0)return Nil;
             }
             if(Method<NewView>(device,7)(device,image,Nil,out view)<0){Drop(ref view);return Nil;}
-            Bc7Textures++;Bc7BytesSaved+=before-total;
+            Bc7Textures++;Bc7BytesSaved+=before-bytes.Length;
             return view;
         }finally{Drop(ref image);}
     }

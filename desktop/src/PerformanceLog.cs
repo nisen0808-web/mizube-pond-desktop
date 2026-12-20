@@ -125,13 +125,15 @@ internal sealed class PerformanceLog {
                 commitFree=MiB(page*Math.Max(0,(double)m.limit.ToUInt64()-m.commit.ToUInt64()));
             }
             long dedicated,shared;
+            var adapter68=GpuMemorySample.Selected68;
             bool gpu=GpuMemorySample.ForLog59(p.Id,out dedicated,out shared);
             // Never label DXGI local/non-local usage as PDH dedicated/shared.
             long local=-1,nonLocal=-1;
             if(!gpu && !GpuMemorySample.Snapshot67(p.Id,out local,out nonLocal))local=nonLocal=-1;
             long bytes66=p.PrivateMemorySize64;
             int handles66=p.HandleCount;
-            soak.Record(snapshot,bytes66,handles66,gpu?dedicated:-1,gpu?shared:-1,local,nonLocal);
+            soak.Record(snapshot,bytes66,handles66,gpu?dedicated:-1,gpu?shared:-1,local,nonLocal,
+                adapter68,adapter68==GpuMemorySample.Selected68);
             row=String.Join(",",DateTime.UtcNow.ToString("o",CultureInfo.InvariantCulture),
                 p.Id.ToString(),frames,cpuText,system,MiB(bytes66),MiB(p.WorkingSet64),
                 MiB(p.PeakWorkingSet64),handles66.ToString(),p.Threads.Count.ToString(),free,commitFree,

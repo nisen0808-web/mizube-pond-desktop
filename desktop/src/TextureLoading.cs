@@ -8,8 +8,8 @@ using System.Collections.Generic;
 using IP=System.IntPtr;
 public sealed unsafe partial class Renderer {
     // Short chains are for the ordinary texture path at 7680 x 2160 only.
-    // Only include resources with explicit LOD bounds in Scene.hlsl. WARP
-    // also has a sprite-based train path with implicit gradients.
+    // Levels32 covers resources with explicit LOD bounds in Scene.hlsl.
+    // WARP also has a sprite-based train path with implicit gradients.
     bool nativeOrdinary32;
     readonly List<string> shortChains32=new List<string>();
     int Levels32(string id){
@@ -24,11 +24,30 @@ public sealed unsafe partial class Renderer {
             default:return 0;
         }
     }
+    // Native high-efficiency mode uses ordinary textures, even on tiled GPUs.
+    // FitAtlas shrinks the drawn cell and its texel rectangle in proportion,
+    // so the native tiled-path LOD bounds still hold for a verified crop.
+    // Never truncate a BC7 candidate or its fallback. Unchanged sprite sizes
+    // matter too: a higher resolution replacement may need deeper levels.
+    static int SpriteLevels68(string id,int w,int h,bool cropped,bool bc7){
+        if(cropped)return bc7?0:NativeLevels(id);
+        switch(id){
+            case "field0": case "field1": case "field2":
+                return w==1024 && h==1024 ? NativeLevels(id) : 0;
+            case "gcan0": case "gcan1": case "gcan2": case "gcan3":
+            case "gcan4": case "gcan5": case "gcan6":
+                int i=id[4]-'0';
+                return w==((GroveHanging[i,2]+1)/2+4)*5 && h==((GroveHanging[i,3]+1)/2+4)*3
+                    ? NativeLevels(id) : 0;
+            default:return 0;
+        }
+    }
     void Store32(Decoded d){
+        if(d.bc68!=null && StorePacked68(d))return;
         int levels=Levels32(d.id);
-        // Never shorten a remapped atlas or bypass an optional compressed asset.
-        // The explicit allowlist above is disjoint from the BC7 candidates.
         if(d.plan!=null)levels=0;
+        if(levels==0 && nativeOrdinary32 && efficient && !Software)
+            levels=SpriteLevels68(d.id,d.data.Width,d.data.Height,d.plan!=null,requestBc7);
         IP view=levels==0?UploadOptional(d.id,d.data):Upload(d.data,levels);
         try{textures.Add(d.id,view);}
         catch{Drop(ref view);throw;}
@@ -90,6 +109,7 @@ public sealed unsafe partial class Renderer {
         Stream stream;
         Bitmap pixels;
         public BitmapData data;
+        public byte[] bc68;
         public string id;
         public CellCrop plan;
         public void Read(Assembly a,string file,bool pack){
@@ -139,6 +159,7 @@ public sealed unsafe partial class Renderer {
             Read(a,file,crop!=null);
         }
         public void Dispose(){
+            bc68=null;
             if(transfer!=IP.Zero){
                 System.Runtime.InteropServices.Marshal.FreeHGlobal(transfer);
                 transfer=IP.Zero;data=null;
@@ -191,18 +212,21 @@ public sealed unsafe partial class Renderer {
         // Bound simultaneous decodes; only the owning thread touches D3D.
         int max=Math.Max(1,Math.Min(3,Environment.ProcessorCount));
         long[] sizes31=RawSizes31(assembly,names,cancelled);
-        LoadOrdinary67(assembly,names,sizes31,efficient,max,cancelled,Store32);
+        LoadOrdinary67(assembly,names,sizes31,efficient,max,cancelled,Store32,requestBc7 && SupportsBc7());
     }
-    static Decoded DecodeOrdinary67(Assembly a,string file,bool pack){
+    static Decoded DecodeOrdinary67(Assembly a,string file,bool pack,bool packed68=false){
         var item=new Decoded();
-        try{item.ReadImage(a,file,pack);return item;}
+        try{
+            if(!packed68 || !ReadPacked68(item,a,file,pack))item.ReadImage(a,file,pack);
+            return item;
+        }
         catch{item.Dispose();throw;}
     }
     // Slide the same 80 MiB / three-image window by one after each
     // upload. The decoder no longer waits for the entire prior batch
     // to finish. Only the owning thread tests cancellation or calls D3D.
     static void LoadOrdinary67(Assembly a,List<string> names,long[] sizes,bool pack,int max,
-                               Func<bool> cancelled,Action<Decoded> upload){
+                               Func<bool> cancelled,Action<Decoded> upload,bool packed68=false){
         int next=0;
         var jobs=new Task<Decoded>[max];
         try{
@@ -211,7 +235,7 @@ public sealed unsafe partial class Renderer {
                 int end=i+BatchCount31(sizes,i,max);
                 while(next<end){
                     string file=names[next];
-                    jobs[next%max]=Task.Run(()=>DecodeOrdinary67(a,file,pack));
+                    jobs[next%max]=Task.Run(()=>DecodeOrdinary67(a,file,pack,packed68));
                     ++next;
                 }
                 int slot=i%max;
