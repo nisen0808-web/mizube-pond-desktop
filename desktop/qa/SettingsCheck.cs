@@ -108,7 +108,7 @@ internal static class SettingsCheck {
     }
     // All programs, real .lnk files and state files here are isolated
     // copies. Counter values, current user and registry selection are fake.
-    static void RestartChecks67(string root,string baseDir){
+    static void RestartChecks67(string root,string baseDir,bool forms){
         string oldDir=Path.Combine(root,"prev"),next=Path.Combine(root,"next");
         foreach(string dir in new[]{oldDir,next}){
             Directory.CreateDirectory(dir);
@@ -139,7 +139,7 @@ internal static class SettingsCheck {
             Directory.GetFiles(oldDir,"*.lnk").Length==1,"RC67 commit only existing .lnk, original saver unchanged");
         Check(!settings.Resume67(10,"a") && writes==0 && settings.Waiting67(10,"a"),
             "RC67 same boot never activates either new target");
-        Check(settings.Resume67(11,"b") && writes==0 && settings.Waiting67(10,"a"),
+        Check(!settings.Resume67(11,"b") && writes==0 && settings.Waiting67(10,"a"),
             "RC67 wrong user cannot migrate");
         Check(settings.Resume67(11,"a") && writes==1 && settings.Current() && !File.Exists(settings.Pending67) &&
             state.Seconds=="900" && state.Secure=="1" && state.Active=="1",
@@ -176,9 +176,109 @@ internal static class SettingsCheck {
         var failure=new VersionSettings(next,login,read,delegate(string p){state.Path=p;if(p!=prior)throw new IOException("interrupted");});
         Block(()=>failure.Resume67(11,"a"),"RC67 interrupted saver update");
         Check(state.Path==prior && !File.Exists(settings.Pending67),"RC67 rollback restores only our write");
-        stage();settings.Prepare()();
-        Check(settings.Resume67(10,"a") && settings.Current() && !File.Exists(settings.Pending67),
-            "RC67 deliberate immediate update overrides pending");
+        old.Set(true);
+        string baseline=Convert.ToBase64String(File.ReadAllBytes(login.Shortcut));
+        var stale=settings.Prepare();
+        var first=settings.PrepareRestart67(10,"a");
+        stage();
+        int before=writes;
+        Block(first,"RC69 duplicate schedule from stale window");
+        Block(stale,"RC69 stale config button blocked");
+        Block(()=>settings.Prepare(),"RC69 new config blocked while deferred");
+        Block(()=>settings.PrepareCancel69("b"),"RC69 foreign owner cannot undo");
+        var staleClear=settings.PrepareClear69();
+        state.Path=settings.Saver;
+        Check(!settings.Resume67(10,"a") && File.Exists(settings.Pending67),
+            "RC69 same boot stays locked even when saver path already changed");
+        state.Path=prior;
+        var staleCancel=settings.PrepareCancel69("a");
+        staleCancel();
+        Check(old.UpToDate() && baseline==Convert.ToBase64String(File.ReadAllBytes(login.Shortcut)) &&
+            !File.Exists(settings.Pending67) && writes==before,"RC69 exact cancel without saver write");
+        stage();
+        Block(staleCancel,"RC69 stale cancel cannot undo new request");
+        Block(staleClear,"RC69 stale clear cannot remove new request");
+        string request=File.ReadAllText(settings.Pending67);
+        File.WriteAllText(settings.Pending67,request+"invalid");
+        Block(()=>settings.PrepareCancel69("a"),"RC69 corrupt request refused");
+        File.WriteAllText(settings.Pending67,request);
+        byte[] issued=File.ReadAllBytes(login.Shortcut);
+        File.AppendAllText(login.Shortcut,"edit");
+        Block(settings.PrepareCancel69("a"),"RC69 do not overwrite later shortcut edits");
+        File.WriteAllBytes(login.Shortcut,issued);
+        using(settings.Gate69())Block(settings.PrepareCancel69("a"),"RC69 inter-window commit lock");
+        File.Delete(login.Shortcut);
+        settings.PrepareCancel69("a")();
+        Check(!File.Exists(login.Shortcut) && !File.Exists(settings.Pending67),"RC69 undo preserves opt-out");
+        old.Set(true);
+        var race=settings.Prepare63(delegate{stage();return Task.FromResult(true);});
+        Block(()=>race(()=>Task.FromResult("unexpected")).GetAwaiter().GetResult(),
+            "RC69 concurrent schedule during preflight blocks immediate command");
+        state.Seconds="300";
+        settings.PrepareCancel69("a")();
+        Check(old.UpToDate() && state.Seconds=="300" && writes==before,"RC69 cancellation leaves saver edits alone");
+        state.Seconds="900";
+        string log=File.ReadAllText(Path.Combine(Path.GetDirectoryName(login.Marker),"version-history.log"));
+        Check(log.Contains("settings.cancel.restored") && log.Contains("login.same-boot.deferred") &&
+            log.Contains("login.saver.updated") && !log.Contains(root),"RC69 action history, no personal paths");
+        stage();
+        File.WriteAllText(settings.Pending67,"damaged");
+        settings.PrepareClear69()();
+        Check(login.UpToDate() && !File.Exists(settings.Pending67) && writes==before,
+            "RC69 explicitly clear broken request without changing login or saver");
+        old.Set(true);
+        if(forms)FullWindow69(settings,old);
+    }
+    static void Pump69(Func<bool> ready){
+        var t=Stopwatch.StartNew();
+        do{
+            Application.DoEvents();
+            if(ready())return;
+            Thread.Sleep(5);
+        }while(t.ElapsedMilliseconds<8000);
+        throw new IOException("Full settings window test timed out.");
+    }
+    // Only invoked in the isolated Windows CI runner. All reading, writing,
+    // process discovery and activation are injected. No actual desktop calls.
+    static void FullWindow69(VersionSettings settings,AutoLaunch old){
+        int runs=0;
+        Func<CloseWindow67> create=delegate{
+            var f=new CloseWindow67{ShowInTaskbar=false,Opacity=0,StartPosition=FormStartPosition.Manual,
+                Left=-30000,Top=-30000};
+            SettingsApp.Configure69(f,settings,()=>10,()=>"a",()=>"fixture",()=>Task.FromResult(true),
+                delegate{runs++;return Task.FromResult("unexpected");});
+            f.Show();
+            return f;
+        };
+        using(var f=create()){
+            var defer=(Button)f.Controls["defer"];
+            var cancel=(Button)f.Controls["cancel"];
+            var close=(Button)f.Controls["close"];
+            Check(defer.Enabled && !cancel.Enabled,"RC69 real dialog starts unlocked");
+            defer.PerformClick();defer.PerformClick();
+            Pump69(()=>cancel.Enabled || defer.Enabled);
+            Check(cancel.Enabled && !defer.Enabled && !f.Controls["run"].Enabled &&
+                !f.Controls["apply"].Enabled && f.ActiveControl==close && settings.Waiting67(10,"a"),
+                "RC69 actual form locks after scheduling and focuses close");
+            ((Button)f.Controls["run"]).PerformClick();
+            ((Button)f.Controls["apply"]).PerformClick();
+            close.PerformClick();
+            Check(f.IsDisposed && settings.Waiting67(10,"a") && runs==0,"RC69 close preserves request");
+        }
+        using(var f=create()){
+            Check(f.Controls["cancel"].Enabled && !f.Controls["run"].Enabled,"RC69 reopen locked");
+            ((Button)f.Controls["cancel"]).PerformClick();
+            Check(old.UpToDate() && f.Controls["defer"].Enabled && !File.Exists(settings.Pending67),
+                "RC69 cancel in actual form");
+            f.Escape();
+        }
+        using(var f=create()){
+            ((Button)f.Controls["defer"]).PerformClick();
+            ((Button)f.Controls["close"]).PerformClick();
+            Pump69(()=>f.IsDisposed);
+            Check(old.UpToDate() && !File.Exists(settings.Pending67) && runs==0,
+                "RC69 close during background verification cancels before write");
+        }
     }
     [STAThread] static int Main(string[] args){
         if(args.Length==1 && args[0]=="--check-attachment66")return 0;
@@ -186,7 +286,8 @@ internal static class SettingsCheck {
         string root=Path.Combine(Path.GetTempPath(),"Mizube QA "+Guid.NewGuid().ToString("N"));
         try{
             Directory.CreateDirectory(root);
-            for(int route=0;route<3;route++)CheckClose67(route);
+            bool forms=Array.IndexOf(args,"--no-forms")<0;
+            if(forms)for(int route=0;route<3;route++)CheckClose67(route);
             CheckTimeout65();
             string dir=AppDomain.CurrentDomain.BaseDirectory;
             var old=new AutoLaunch(root,root,Path.Combine(root,"Mizube.exe"));
@@ -281,7 +382,7 @@ internal static class SettingsCheck {
             Check(passed==1,"RC66 probe exactly once on a successful switch");
             sync.Prepare63(delegate{throw new Exception("unexpected config-only probe");})(null).GetAwaiter().GetResult();
             Check(sync.Current(),"RC66 config-only mode skips desktop inspection");
-            RestartChecks67(root,dir);
+            RestartChecks67(root,dir,forms);
             return 0;
         }catch(Exception ex){Console.Error.WriteLine(ex);return 1;}
         finally{if(Directory.Exists(root))Directory.Delete(root,true);}

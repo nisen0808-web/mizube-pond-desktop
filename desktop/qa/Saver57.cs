@@ -5,7 +5,8 @@ public sealed unsafe partial class Renderer {
     internal static void TestSaver57(){
         Size wide=new Size(7680,2160);
         if(!Host.NativeSaver52(wide) || !Host.TiledSaver52(wide,false,false) ||
-           Host.TiledSaver52(wide,true,false) || Host.TiledSaver52(wide,false,true) ||
+           !Host.TiledSaver52(wide,true,false) || Host.TiledSaver52(wide,false,true) ||
+           Host.TiledSaver52(wide,true,true) || Host.TiledSaver52(new Size(3840,1080),true,false) ||
            Host.NativeSaver52(new Size(7679,2160)) || Host.NativeSaver52(new Size(7680,2161)) ||
            Host.TiledSaver52(new Size(3840,1080),false,false))
             throw new Exception("Wrong saver texture policy");

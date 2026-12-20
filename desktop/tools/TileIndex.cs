@@ -5,7 +5,8 @@ using System.Drawing.Imaging;
 using System.IO;
 using System.Text;
 
-static unsafe class TileIndex {
+// Built with src/AtlasPacking.cs to use exactly the renderer's crop plan.
+public sealed unsafe partial class Renderer {
     static int ColorAt(BitmapData d,int x,int y,int w,int h){
         uint c=*(uint*)((byte*)d.Scan0+y*d.Stride+4*x);
         int group=c==0?0:c==0xff000000?1:c==0xffff0000?2:-1;
@@ -37,6 +38,11 @@ static unsafe class TileIndex {
             }
         return savings>=4?cells.ToString():null;
     }
+    static string Probe70(Bitmap image,string id){
+        var rect=new Rectangle(0,0,image.Width,image.Height);
+        var data=image.LockBits(rect,ImageLockMode.ReadOnly,PixelFormat.Format32bppPArgb);
+        try{return Index(data,id=="matte");}finally{image.UnlockBits(data);}
+    }
     static void Main(){
         // Use the exact PNGs embedded by the response file, in stable order.
         using(var output=new StreamWriter(@"obj\UniformTiles.cs",false,Encoding.ASCII)){
@@ -49,11 +55,16 @@ static unsafe class TileIndex {
                 if(id=="plate")continue;
                 if(!System.Text.RegularExpressions.Regex.IsMatch(id,"^[a-zA-Z0-9_]+$"))throw new InvalidDataException(id);
                 using(var image=new Bitmap(parts[0],false)){
-                    int w=image.Width,h=image.Height;
-                    var data=image.LockBits(new Rectangle(0,0,w,h),ImageLockMode.ReadOnly,PixelFormat.Format32bppPArgb);
-                    string hint;
-                    try{hint=Index(data,id=="matte");}finally{image.UnlockBits(data);}
-                    if(hint!=null)output.WriteLine("case \"{0}.png\":return w=={1} && h=={2}?\"{3}\":null;",id,w,h,hint);
+                    string original=Probe70(image,id);
+                    CellCrop crop;
+                    using(var compact=CompactAtlas(id,image,out crop)){
+                        string alt=compact==null?null:Probe70(compact,id);
+                        if(original==null && alt==null)continue;
+                        output.WriteLine("case \"{0}.png\":",id);
+                        if(original!=null)output.WriteLine("if(w=={0} && h=={1})return \"{2}\";",image.Width,image.Height,original);
+                        if(alt!=null)output.WriteLine("if(w=={0} && h=={1})return \"{2}\";",compact.Width,compact.Height,alt);
+                        output.WriteLine("return null;");
+                    }
                 }
             }
             output.WriteLine("default:return null;}}}");

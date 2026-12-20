@@ -10,7 +10,7 @@ if not exist obj mkdir obj
 if errorlevel 1 exit /b 1
 obj\ShaderBuild.exe
 if errorlevel 1 exit /b 1
-"%csc%" /nologo /unsafe /optimize+ /platform:x64 /r:System.Drawing.dll /out:obj\TileIndex.exe tools\TileIndex.cs
+"%csc%" /nologo /unsafe /optimize+ /platform:x64 /r:System.Drawing.dll /out:obj\TileIndex.exe tools\TileIndex.cs src\AtlasPacking.cs
 if errorlevel 1 exit /b 1
 obj\TileIndex.exe
 if errorlevel 1 exit /b 1
@@ -24,9 +24,10 @@ if errorlevel 1 exit /b 1
 if errorlevel 1 exit /b 1
 obj\BuildBc68.exe
 if errorlevel 1 exit /b 1
-"%csc%" @Build.rsp @obj\Bc68.rsp %target% /resource:obj\Poster67.bgr,Poster67.bgr src\*.cs obj\UniformTiles.cs
+"%csc%" @Build.rsp /resource:obj\Bc70.idx,Mizube.bc7.index %target% /resource:obj\Poster67.bgr,Poster67.bgr src\*.cs obj\UniformTiles.cs
 if errorlevel 1 exit /b 1
+copy /y /b obj\Mizube.bc7 Mizube.bc7 >nul || exit /b 1
 if /i "%~1"=="test" exit /b 0
 copy /y /b Mizube.exe Mizube.scr >nul || exit /b 1
-"%csc%" /nologo /platform:x64 /codepage:65001 /optimize+ /target:winexe /define:SETTINGS /win32manifest:app.manifest /win32icon:mizube.ico /r:System.Drawing.dll /r:System.Windows.Forms.dll /out:MizubeSettings.exe src\Program.cs src\AutoLaunch.cs src\Restart67.cs tools\VersionSettings.cs
+"%csc%" /nologo /platform:x64 /codepage:65001 /optimize+ /target:winexe /define:SETTINGS /r:System.Security.dll /win32manifest:app.manifest /win32icon:mizube.ico /r:System.Drawing.dll /r:System.Windows.Forms.dll /out:MizubeSettings.exe src\Program.cs src\AutoLaunch.cs src\Restart67.cs tools\VersionSettings.cs
 exit /b %errorlevel%

@@ -481,7 +481,9 @@ public sealed unsafe partial class Renderer : IDisposable {
     internal void Park(){
         if(Parked || context==Nil)return;
         Parked=true;
-        FreeLayers64();
+        // A pooled efficient renderer survives parking. Retire its derived
+        // sky endpoints and water surface along with the original tile bank.
+        DropSky32();
         if(tiles!=null){
             ReleaseOutput();
             Drop(ref readback);

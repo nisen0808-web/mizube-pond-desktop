@@ -473,7 +473,15 @@ public static partial class Host
         bool Listening60 {get{return idle60!=null && idle60.Ready && power!=null && power.SaverSignalsReady26;}}
         bool Rest60(double seconds){
             if(idle60==null || !idle60.Ready)return false;
-            if(recording!=null)seconds=Math.Min(seconds,samplePoll-clock.Now);
+            // These waits only run while covered or yielding to the saver.
+            // Do not arm a one-second logging timer on an otherwise idle PC.
+            if(recording!=null && seconds>0){
+                double now=clock.Now;
+                if(CoveredPoll68.SampleBeforeWait69(now,samplePoll,seconds)){
+                    PollPerformance69(now);
+                    seconds-=clock.Now-now; // sampling must never push the deadline out
+                }
+            }
             if(seconds<=0)return true;
             uint result=idle60.Wait(seconds);
             if(result==IdleSignals60.Menu)pendingMenu60=true;
@@ -507,6 +515,10 @@ public static partial class Host
                     parkedHandoff33=layer!=null;
                     darkIdle27=true;
                     sessionCheck27=now+30;
+                    // Mark the transition before the first 5 s dark wait.
+                    // Otherwise the preceding visible/paused sample sees a
+                    // false >3 s gap before the first sleep sample arrives.
+                    if(recording!=null)PollPerformance69(clock.Now);
                 }
                 // The normal Step entry tests the manual-reset stop event.
                 // WM_POWERBROADCAST and WTS notifications also interrupt this wait.
@@ -576,6 +588,10 @@ public static partial class Host
         readonly Renderer.FrameWatch38 operations51=new Renderer.FrameWatch38();
         readonly Cadence42 cadence42=new Cadence42();
         double samplePoll;
+        void PollPerformance69(double now){
+            SamplePerformance(now);
+            samplePoll=now+1;
+        }
         void SamplePerformance(double now){
             if(recording.Done66){
                 recording=null;
@@ -1261,7 +1277,7 @@ public static partial class Host
             double now=clock.Now;
             if(!preview) {
                 if(stop.WaitOne(0)){End();return;}
-                if(recording!=null && now>=samplePoll){SamplePerformance(now);samplePoll=now+1;}
+                if(recording!=null && now>=samplePoll)PollPerformance69(now);
                 if(idle60!=null && idle60.Changed())leasePoll=0;
                 bool show=activate.WaitOne(0) || pendingMenu60;
                 pendingMenu60=false;
@@ -1345,7 +1361,7 @@ public static partial class Host
                 // extension at startup, during uploads or a gap between apps.
                 bool quiet=!preview && pauseOnWindow && windowPaused && suspended &&
                     !paused && !needsStill && resumeAfter==0 && (menu==null || !menu.Visible) &&
-                    recording==null && Listening60 && events43.Ready && !power.Hidden && !power.Changed &&
+                    Listening60 && events43.Ready && !power.Hidden && !power.Changed &&
                     renderer.Parked && !waking && !keepWarm && releaseAt==0 &&
                     !renderer.PoolLoading && !renderer.WindowDecodePending && !replacement.Pending;
                 coveredPoll68.Update(now,quiet,surveyed,surveyed26,ref poll,ref windowPoll,ref powerPoll);
@@ -1613,6 +1629,14 @@ public static partial class Host
             if(mode=="--host-test")return HostTest();
             bool login=mode==AutoLaunch.Argument;
             if(login && !Restart67.AllowLogin())return 0;
+            if(!login && (mode=="--desktop" || mode=="--apply")){
+                var pending=new VersionSettings(AppDomain.CurrentDomain.BaseDirectory,AutoLaunch.CurrentUser(),Restart67.Read,Restart67.Choose);
+                if(pending.HasRequest69()){
+                    pending.Audit69("manual.blocked.deferred");
+                    MessageBox.Show("已预约重启后应用。若需现在运行，请先在本版设置中取消预约。",Title,MessageBoxButtons.OK,MessageBoxIcon.Information);
+                    return 0;
+                }
+            }
             if(mode!="--preview"&&mode!="--desktop"&&mode!="--apply"&&!login)return 2;
             Application.EnableVisualStyles();
             Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);

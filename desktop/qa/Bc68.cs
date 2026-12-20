@@ -18,24 +18,43 @@ internal static class Bc68 {
     static IDisposable Read(string id,bool crop,bool baked){
         return (IDisposable)decode.Invoke(null,new object[]{A,id+".png",crop,baked});
     }
-    static void Reject(Stream stream,string id,bool crop){
+    static void Reject(Stream stream,string id,bool crop,byte[] digest){
         object plan=((IDictionary)T.GetField("plans",F).GetValue(null))[id];
-        Check(unpack.Invoke(null,new object[]{stream,A,id,crop,plan})==null,"Accepted invalid "+id);
+        Check(unpack.Invoke(null,new object[]{stream,A,id,crop,plan,digest})==null,"Accepted invalid "+id);
     }
     static void Damaged(){
         const string id="perch25";
-        Reject(null,id,false);
-        using(var input=A.GetManifestResourceStream(id+".full.bc68"))
-        using(var data=new MemoryStream()){
-            input.CopyTo(data);
-            data.Position=0;Reject(data,id,true);
-            using(var truncated=new MemoryStream(data.GetBuffer(),0,(int)data.Length-1))Reject(truncated,id,false);
-            data.GetBuffer()[data.Length/2]^=1;
-            data.Position=0;Reject(data,id,false);
+        string path=Path.Combine(Path.GetDirectoryName(A.Location),"Mizube.bc7");
+        byte[] stamp=null,entry=null;
+        using(var index=new BinaryReader(A.GetManifestResourceStream("Mizube.bc7.index")))
+        using(var data=new BinaryReader(File.OpenRead(path))){
+            Check(index.ReadInt64()==data.BaseStream.Length,"Unexpected pack length");
+            for(int i=0;i<12;i++){
+                string name=index.ReadString();
+                long offset=index.ReadInt64(),size=index.ReadInt64();
+                var hash=index.ReadBytes(32);
+                Check(A.GetManifestResourceInfo(name)==null && offset==data.BaseStream.Position &&
+                    size>0 && size<=data.BaseStream.Length-offset && hash.Length==32,"Unexpected pair "+name);
+                if(name==id+".full.bc68"){stamp=hash;entry=data.ReadBytes(checked((int)size));}
+                else data.BaseStream.Position+=size;
+            }
+            Check(index.BaseStream.Position==index.BaseStream.Length && data.BaseStream.Position==data.BaseStream.Length,
+                "Unexpected trailing bytes");
         }
+        Check(entry!=null && stamp!=null,"Missing full layout");
+        Reject(null,id,false,stamp);
+        using(var data=new MemoryStream(entry)){
+            Reject(data,id,true,stamp);
+            using(var truncated=new MemoryStream(entry,0,entry.Length-1))Reject(truncated,id,false,stamp);
+            stamp[0]^=1;data.Position=0;Reject(data,id,false,stamp);stamp[0]^=1;
+            entry[entry.Length/2]^=1;data.Position=0;Reject(data,id,false,stamp);
+        }
+        using(var blocked=File.Open(path,FileMode.Open,FileAccess.Read,FileShare.None))
+        using(var d=Read(id,false,true))
+            Check(Field(d,"data")!=null && Field(d,"bc68")==null,"blocked sidecar PNG fallback");
         using(var d=Read("fuji",false,true))
             Check(Field(d,"data")!=null && Field(d,"bc68")==null,"ordinary PNG fallback");
-        Console.WriteLine("PASS RC68 missing, wrong layout, truncated, corrupted and ordinary PNG fallback");
+        Console.WriteLine("PASS RC70 one shared BC7 pack, 12 layouts, locked, missing, truncated, altered payload and index, PNG fallback");
     }
     // Make a non-uniform 16x16 source by expanding each reference pixel
     // into a 2x2 square. Its first child must be the standalone 8x8 image,

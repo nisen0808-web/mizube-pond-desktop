@@ -107,6 +107,13 @@ internal sealed class WindowEvents43 : IDisposable {
 internal struct CoveredPoll68 {
     internal bool Active {get;private set;}
     internal double Limit {get{return Active?2.0:.8;}}
+    // nextSample is one second after the last observation. Sample early
+    // on this existing wake if the next idle deadline would leave a gap
+    // over 2.5 s, preserving 0.5 s of margin before Soak66 marks a gap.
+    // Neither an event nor an ordinary heartbeat is postponed for logging.
+    internal static bool SampleBeforeWait69(double now,double nextSample,double wait){
+        return now+Math.Min(wait,2)>nextSample+1.5;
+    }
     internal void Update(double now,bool quiet,bool surveyed,bool sampledPower,
                          ref double display,ref double windows,ref double power){
         if(!quiet){

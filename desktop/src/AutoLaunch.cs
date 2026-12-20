@@ -123,6 +123,33 @@ internal sealed class AutoLaunch
         readonly Entry prior;
         readonly byte[] original;
         byte[] installed;
+        internal byte[] Original69 { get { return (byte[])original.Clone(); } }
+        Action<byte[]> staging69;
+        internal bool Installed69 {get{return installed!=null;}}
+        internal bool MatchesOriginal69(){return Unchanged(original);}
+        internal void Commit69(Action<byte[]> stage){
+            staging69=stage;
+            try{
+                if(prior.state==State.Current && prior.owner==Owner)stage(original);
+                Commit();
+            }finally{staging69=null;}
+        }
+        // Cancellation never resolves or runs the saved shortcut. Validate a
+        // private copy before using the same checked replacement as Commit.
+        internal void Restore69(byte[] saved, Action<string> verifyTarget){
+            if(!Current())throw new IOException("登录快捷方式已变更。");
+            string tmp=Path.Combine(Path.GetDirectoryName(login.Shortcut),"Mizube-"+Guid.NewGuid().ToString("N")+".tmp");
+            try{
+                using(var f=new FileStream(tmp,FileMode.CreateNew,FileAccess.Write,FileShare.None))f.Write(saved,0,saved.Length);
+                Entry entry=login.Inspect(tmp);
+                if(entry.state!=State.Current && entry.state!=State.Moved)
+                    throw new IOException("无法识别预约前的快捷方式。");
+                verifyTarget(entry.target);
+                if(!Equal69(saved,Snapshot(tmp)))throw new IOException("快捷方式副本已改变。");
+                Replace(tmp);
+                if(!Unchanged(saved))throw new IOException("未确认登录快捷方式已还原。");
+            }finally{if(File.Exists(tmp))File.Delete(tmp);}
+        }
         internal string OldTarget {get{return prior.target;}}
         internal string NewTarget {get{return login.path;}}
         internal Update63(AutoLaunch login){
@@ -145,7 +172,9 @@ internal sealed class AutoLaunch
         }
         bool Unchanged(byte[] expected){
             if(!File.Exists(login.Shortcut))return false;
-            byte[] now=Snapshot(login.Shortcut);
+            return Equal69(expected,Snapshot(login.Shortcut));
+        }
+        static bool Equal69(byte[] expected,byte[] now){
             if(expected.Length!=now.Length)return false;
             for(int i=0;i<now.Length;i++)if(now[i]!=expected[i])return false;
             return true;
@@ -153,6 +182,10 @@ internal sealed class AutoLaunch
         // Called only after the replacement .lnk was checked in isolation.
         internal void Replace(string pending){
             byte[] next=Snapshot(pending);
+            if(staging69!=null){
+                if(!Unchanged(original))throw new IOException("登录快捷方式已变化，请重新核对。");
+                staging69(next);
+            }
             if(!Unchanged(original))throw new IOException("登录快捷方式已变化，请重新核对。");
             File.Replace(pending,login.Shortcut,null);
             installed=next;
@@ -177,6 +210,12 @@ internal sealed class AutoLaunch
     internal Update63 PrepareUpdate(){return new Update63(this);}
     // Inspect the owned link only. Never resolve, execute or query a target
     // on a different drive just to display the version recorded on the link.
+    internal string LoginVersion69(){
+        Entry item=Inspect(Shortcut);
+        if(item.state==State.Missing)return "未配置";
+        if(item.state==State.Other || item.owner==LegacyOwner)return "未确认";
+        return item.owner.Substring(Prefix.Length);
+    }
     internal string LoginReport(){
         Entry item=Inspect(Shortcut);
         string heading="本程序版本  "+Release+"\r\n";

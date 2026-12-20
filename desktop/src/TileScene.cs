@@ -7,8 +7,8 @@ using IP=System.IntPtr;
 using Marshal=System.Runtime.InteropServices.Marshal;
 
 // Compatible desktops retire one backing pool per long pause. The native
-// saver also uses this layout. Preview, WARP and optional graphics modes
-// retain their ordinary texture paths.
+// saver also uses this layout. Native efficient mode supports the cropped
+// layout. Preview, WARP and BC7 retain their ordinary texture paths.
 public sealed unsafe partial class Renderer {
     sealed partial class TileScene : IDisposable {
         const int TileBytes=65536, PoolFlag=0x20000, TiledFlag=0x40000, ReuseOne=4;
@@ -22,6 +22,7 @@ public sealed unsafe partial class Renderer {
             public IP texture;
             public int count,offset,w,h,levels,skip;
             public string cells;
+            public bool crop;
             public int saved;
             public int[] flags,starts,lengths;
         }
@@ -82,10 +83,20 @@ public sealed unsafe partial class Renderer {
                 if(h.Length!=24)return false;
                 var item=new Image{w=Dimension(h,16),h=Dimension(h,20),offset=0};
                 string id=file.Substring(0,file.Length-4);
-                if(owner!=null && owner.nativeTiles)item.levels=NativeLevels(id);
-                images.Add(id,item);
+                // Reserve the original decoder plane, even when the texture
+                // on the GPU will contain only the verified cell interiors.
                 long bytes=4L*item.w*item.h;
                 if(bytes>InitialBudget)return false;
+                if(owner!=null && owner.nativeTiles){
+                    item.levels=NativeLevels(id);
+                    CellCrop plan;
+                    if(owner.efficient && plans.TryGetValue(id,out plan)){
+                        if(item.w!=plan.Cols*plan.W || item.h!=plan.Rows*plan.H)return false;
+                        item.crop=true;
+                        item.w=plan.Cols*plan.Width;item.h=plan.Rows*plan.Height;
+                    }
+                }
+                images.Add(id,item);
                 order.Add(new Slot{file=file,image=item,bytes=bytes,cost=bytes+6*encoded});
             }
             // Start expensive PNGs early. Do not change draw order or texture IDs.
@@ -182,7 +193,7 @@ public sealed unsafe partial class Renderer {
         }
         internal void Upload(Decoded data,bool initial){
             var item=images[data.id];
-            if(storage==Nil || item.w!=data.data.Width ||
+            if(storage==Nil || item.crop!=(data.plan!=null) || item.w!=data.data.Width ||
                (data.originY!=0 && (item.skip==0 || data.originY!=HiddenRows)) ||
                item.h-data.originY!=data.data.Height)
                 throw new InvalidOperationException("Tiled image mismatch");
@@ -191,6 +202,7 @@ public sealed unsafe partial class Renderer {
                 Check(Method<NewView>(owner.device,7)(owner.device,item.texture,Nil,out view),"Tiled view");
                 try{owner.textures.Add(data.id,view);}
                 catch{Drop(ref view);throw;}
+                if(item.crop)owner.croppedCells.Add(data.id,data.plan);
             }
             if(item.skip!=0)ClearPadding(item);
             if(item.cells!=null)UploadUniform(item,data.data,data.originY);
@@ -199,13 +211,14 @@ public sealed unsafe partial class Renderer {
         }
         // Workers only use snapshots. Cancellation may dispose the scene
         // and clear its image dictionary while a decode is still running.
-        static Decoded Decode(string file,string cells,int skip,DecodeRun67 run){
+        static Decoded Decode(string file,string cells,int skip,bool crop,DecodeRun67 run){
             if(run.stopped)throw new OperationCanceledException();
             var d=new Decoded();
             try{
                 // PlanTiles only sets skip after validating native tile layout.
                 // Keep full-size reservations so GDI+ retry always fits.
-                d.ReadImage(Assembly.GetExecutingAssembly(),file,false,skip==0?0:HiddenRows);
+                d.ReadImage(Assembly.GetExecutingAssembly(),file,crop,skip==0?0:HiddenRows);
+                if(crop && d.plan==null)throw new InvalidDataException("Atlas no longer fits tiled layout.");
                 if(cells!=null && !run.stopped)CheckUniform(cells,skip,d.data,d.originY);
                 return d;
             }
@@ -246,8 +259,9 @@ public sealed unsafe partial class Renderer {
                 pending.RemoveAt(at);
                 string name=slot.file,cells=slot.image.cells;
                 int skip=slot.image.skip;
+                bool crop=slot.image.crop;
                 var run=run67??(run67=new DecodeRun67());
-                slot.task=Task.Run(()=>Decode(name,cells,skip,run));
+                slot.task=Task.Run(()=>Decode(name,cells,skip,crop,run));
                 active.Add(slot);
                 reserved+=slot.bytes;
             }
@@ -404,6 +418,9 @@ public sealed unsafe partial class Renderer {
     void RestoreFullChains(){
         if(Parked)throw new InvalidOperationException("Refill before resizing a parked pool.");
         nativeTiles=false;
+        // The efficient non-native route restores a full chain from each
+        // PNG. Retire the previous plate reference and atlas transforms first.
+        FreeLayers64();croppedCells.Clear();
         IP* unbound=stackalloc IP[8];
         for(int i=0;i<8;i++)unbound[i]=Nil;
         bind(context,0,8,unbound);last=Nil;
@@ -414,7 +431,7 @@ public sealed unsafe partial class Renderer {
         LoadTextures(null,true);
         BindScene();
     }
-    static volatile bool disableTiles,disableUniform;
+    static volatile bool disableTiles,disableUniform,disableEfficientTiles70;
     internal bool Pooled {get{return tiles!=null;}}
     internal bool PoolLoading {get{return tiles!=null && tiles.Restoring && Parked;}}
     internal bool InterruptMapped(){return Parked && tiles!=null && tiles.InterruptMapped();}
@@ -431,12 +448,14 @@ public sealed unsafe partial class Renderer {
                e is IOException || e is OverflowException || e is OutOfMemoryException;
     }
     void TryTiles(List<string> files,Func<bool> cancelled){
-        if(Software || efficient || requestBc7 || disableTiles)return;
+        if(Software || requestBc7 || disableTiles ||
+           (efficient && (!nativeTiles || disableEfficientTiles70 || disableUniform)))return;
         try{LoadTileBank(files,cancelled);}
         catch(UniformMismatchException){
             if(!DeviceHealthy)throw;
             // Rebuild once without aliases. The original pool was sized for
             // sharing and cannot safely take extra unique pages in-place.
+            if(efficient){DisableBank70();return;}
             disableUniform=true;
             Method<Reset>(context,111)(context);
             LoadTileBank(files,cancelled);
@@ -450,19 +469,23 @@ public sealed unsafe partial class Renderer {
                 if(!DeviceHealthy)throw new InvalidOperationException("Device lost during upload.");
                 tiles=bank;bank=null;
             }
-            else disableTiles=true;
+            else DisableBank70();
         }catch(Exception e){
             if(e is UniformMismatchException || !PoolFailure(e) || !DeviceHealthy)throw;
-            disableTiles=true;
+            DisableBank70();
         }finally{
             if(bank!=null){
                 // The new views have not been bound yet. A failed or cancelled
                 // initial load must leave an empty table for ordinary textures.
                 foreach(var pair in textures)Marshal.Release(pair.Value);
-                textures.Clear();
+                textures.Clear();croppedCells.Clear();
                 bank.Dispose();
             }
         }
+    }
+    void DisableBank70(){
+        if(efficient)disableEfficientTiles70=true;
+        else disableTiles=true;
     }
     internal void DropPool(){
         if(!Parked || tiles==null)return;
@@ -470,7 +493,7 @@ public sealed unsafe partial class Renderer {
         catch(InvalidOperationException){
             // Pause may be entered from a Windows notification. Defer the
             // ordinary-device fallback to the next wake, outside WndProc.
-            disableTiles=true;
+            DisableBank70();
             ReleaseScene();
         }
     }
@@ -483,8 +506,8 @@ public sealed unsafe partial class Renderer {
             return true;
         }catch(Exception e){
             if(!PoolFailure(e))throw;
-            if(e is UniformMismatchException)disableUniform=true;
-            else disableTiles=true;
+            if(!efficient && e is UniformMismatchException)disableUniform=true;
+            else DisableBank70();
             ReleaseScene();
             if(!DeviceHealthy)throw;
             return false;

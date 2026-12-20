@@ -70,3 +70,4 @@
 /resource:assets\train1.png,train1.png
 /resource:assets\train2.png,train2.png
 /resource:assets\train3.png,train3.png
+/r:System.Security.dll

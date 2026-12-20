@@ -1,4 +1,15 @@
-# 水边的电车 · Mizube Desktop 3.1 RC18
+# 水边的电车 · Mizube Desktop 3.1 RC70
+
+[RC70 说明与验证方法](desktop/RC70.md) · [Windows 构建与测试](https://github.com/nisen0808-web/mizube-pond-desktop/actions/workflows/rc70-standalone.yml) · [完整操作说明](desktop/使用说明.txt)
+
+RC70 包含 RC69 的可撤销重启预约和后台校验，并在 7680 × 2160 高效模式下为支持分块纹理的显卡减少显存分配。桌面与屏保共用一份可选的 Mizube.bc7 数据。原画保持默认，普通窗口出现时暂停。
+
+仅需完整解压最新版到新目录。下载或预览不会自动更新设备。已启用登录自启与屏保时，可以在 MizubeSettings.exe 中选择「重启后应用」。预约生效期间，立即切换按钮会锁定。请保留新旧程序目录至重启并登录完成。
+
+## 早期版本资料
+
+以下为 RC18 的历史说明。新版操作请以上方 RC70 说明为准。
+
 
 ![水边的电车，富士山下的水塘和列车](https://raw.githubusercontent.com/nisen0808-web/mizube-pond-desktop/v3.0.0/releases/v3.0.0/pond.png)
 

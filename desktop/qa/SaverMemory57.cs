@@ -81,8 +81,9 @@ static class SaverMemory57 {
                 Console.WriteLine("packed68="+packed);
             }
             bool pooled=Flag(gpu,"Pooled");
-            if(!native)Require(!pooled,"Unexpected tiled path");
-            if(native && required)Require(pooled,"Native tiles required on this adapter");
+            bool allowTiles=native || mode=="efficient";
+            if(!allowTiles)Require(!pooled,"Unexpected tiled path");
+            if(allowTiles && required)Require(pooled,"Native tiles required on this adapter");
             if(pooled)Require((bool)Field(gpu,"nativeTiles"),"Full chains selected for native output");
             // AttachWindow also calls Resize with the actual output size.
             // Stand in for a display change between queueing and attachment.
@@ -126,6 +127,12 @@ static class SaverMemory57 {
             Thread.Sleep(250);
             using(var proc=Process.GetCurrentProcess()){
                 if(attach)renderer.GetMethod("Monitor36",F).Invoke(gpu,null);
+                else{
+                    // Monitor36 requires a swap chain. Offscreen comparisons
+                    // select the same adapter directly with no HWND.
+                    var select=assembly.GetType("GpuMemorySample",true).GetMethod("Select67",F);
+                    if(select!=null)select.Invoke(null,new[]{Field(gpu,"adapter67")});
+                }
                 object[] values={proc.Id,0L,0L};
                 var read=assembly.GetType("GpuMemorySample",true).GetMethod("TryRead",F);
                 if((bool)read.Invoke(null,values))

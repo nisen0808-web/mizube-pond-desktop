@@ -64,7 +64,7 @@ public static partial class Host {
         return target.Width==7680 && target.Height==2160;
     }
     internal static bool TiledSaver52(Size target,bool efficient,bool bc7){
-        return NativeSaver52(target) && !efficient && !bc7;
+        return NativeSaver52(target) && !bc7;
     }
     internal sealed class SaverIdle53 {
         double deadline=-1,previous=-1,elapsed;
